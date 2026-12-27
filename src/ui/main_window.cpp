@@ -52,8 +52,13 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::closeAllEditors() {
+    // NOTE: editor windows are parented to this MainWindow, so Qt's
+    // QObject teardown may destroy them after these maps are gone.
+    // Disconnect the destroyed()->erase() handlers first so a late
+    // destruction can never touch a dead map (use-after-free).
     for (auto& kv : midi_editors_) {
         if (kv.second) {
+            disconnect(kv.second, &QObject::destroyed, this, nullptr);
             kv.second->close();
             kv.second->deleteLater();
         }
@@ -66,6 +71,7 @@ void MainWindow::closeAllEditors() {
 
     for (auto& kv : wave_editors_) {
         if (kv.second) {
+            disconnect(kv.second, &QObject::destroyed, this, nullptr);
             kv.second->close();
             kv.second->deleteLater();
         }
@@ -78,6 +84,7 @@ void MainWindow::closeAllEditors() {
 
     for (auto& kv : vst3_editors_) {
         if (kv.second) {
+            disconnect(kv.second, &QObject::destroyed, this, nullptr);
             kv.second->detachView();
             kv.second->close();
             kv.second->deleteLater();
