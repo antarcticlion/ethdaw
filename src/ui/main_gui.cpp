@@ -39,6 +39,7 @@ int main(int argc, char* argv[]) {
     QString vst_screenshot_out;
     QString vst_native_track_id;
     QString vst_native_screenshot_out;
+    bool auto_play = false;
 
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
@@ -61,6 +62,8 @@ int main(int argc, char* argv[]) {
             vst_native_track_id = args[++i];
         } else if (a == "--vst-native-screenshot" && i + 1 < args.size()) {
             vst_native_screenshot_out = args[++i];
+        } else if (a == "--auto-play") {
+            auto_play = true;
         } else if (!a.startsWith('-')) {
             proj_to_open = a;
         }
@@ -89,10 +92,22 @@ int main(int argc, char* argv[]) {
         vst_native_win = win.openInstrumentEditor(vst_native_track_id);
     }
 
+    if (auto_play) {
+        // Press the real Play button shortly after startup (GUI playback path).
+        QTimer::singleShot(600, &app, [&win]() {
+            for (QPushButton* btn : win.findChildren<QPushButton*>()) {
+                if (btn->text() == QStringLiteral("Play")) {
+                    btn->click();
+                    break;
+                }
+            }
+        });
+    }
+
     if (!screenshot_out.isEmpty() || !midi_screenshot_out.isEmpty() ||
         !wave_screenshot_out.isEmpty() || !vst_screenshot_out.isEmpty() ||
         !vst_native_screenshot_out.isEmpty()) {
-        QTimer::singleShot(180, &app, [&]() {
+        QTimer::singleShot(auto_play ? 3000 : 180, &app, [&]() {
             bool ok = true;
             if (!screenshot_out.isEmpty()) {
                 QPixmap pm = win.grab();
