@@ -1,0 +1,131 @@
+#pragma once
+
+#include "core/project.hpp"
+#include "engine/audio_output.hpp"
+#include "engine/midi_input.hpp"
+#include "engine/mixer_engine.hpp"
+#include "ui/meter_widget.hpp"
+#include "ui/midi_editor_window.hpp"
+#include "ui/midi_session.hpp"
+#include "ui/timeline_widget.hpp"
+#include "ui/track_row_widget.hpp"
+#include "ui/wave_editor_window.hpp"
+#include "ui/virtual_keyboard_widget.hpp"
+#include "ui/vst3_editor_window.hpp"
+#include "ui/vst3_param_dialog.hpp"
+#include "ui/wave_session.hpp"
+#include "vst3/vst3_scanner.hpp"
+
+#include <QMainWindow>
+#include <QComboBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSlider>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace ethdaw {
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+    bool openProjectFile(const QString& ethdaw_path);
+    bool createDemoProject(const QString& dir_path, ChannelLayout layout = ChannelLayout::Surround51);
+    MidiEditorWindow* openMidiEditor(const QString& track_id);
+    WaveEditorWindow* openWaveEditor(const QString& track_id);
+    // Native VST3 GUI priority with automatic Vst3ParamDialog fallback
+    QWidget* openInstrumentEditor(const QString& track_id);
+    Vst3EditorWindow* openVst3NativeEditor(const QString& track_id);
+    Vst3ParamDialog* openInstrumentDialog(const QString& track_id);
+    Vst3ParamDialog* openInstrumentDialogByInstId(const QString& inst_id);
+    VirtualKeyboardWidget* virtualKeyboard() const { return virtual_keyboard_; }
+    void setVirtualKeyboardVisible(bool visible);
+
+private slots:
+    void onNewProject();
+    void onOpenProject();
+    void onSaveProject();
+    void onSaveProjectAs();
+    void onCreateDemoDialog();
+    void onExportAudio();
+
+    void onAddMidiTrack();
+    void onAddAudioTrack();
+    void onLoadVst3Plugin();
+    void onScanVst3Directory();
+    void onScanVst3DefaultPaths();
+    void onSaveAllVst3States();
+    void onMasterLayoutChanged(int index);
+
+    void onPlay();
+    void onPause();
+    void onStop();
+    void onLoopToggled(bool on);
+    void onUiTick();
+
+private:
+    Project project_;
+    std::string current_project_path_;
+    MixerEngine engine_;
+    AudioOutputDevice audio_out_;
+    MidiInputManager midi_in_;
+
+    // Transport widgets
+    QPushButton* play_btn_ = nullptr;
+    QPushButton* pause_btn_ = nullptr;
+    QPushButton* stop_btn_ = nullptr;
+    QPushButton* loop_btn_ = nullptr;
+    QLabel* time_label_ = nullptr;
+    QLabel* backend_label_ = nullptr;
+    QComboBox* master_layout_combo_ = nullptr;
+
+    // MIX Track View (left) & Timeline (center) & Master Strip (right)
+    QScrollArea* track_scroll_ = nullptr;
+    QWidget* track_list_container_ = nullptr;
+    QVBoxLayout* track_list_layout_ = nullptr;
+    std::vector<TrackRowWidget*> track_rows_;
+
+    QScrollArea* timeline_scroll_ = nullptr;
+    TimelineWidget* timeline_ = nullptr;
+
+    MeterWidget* master_meter_ = nullptr;
+    QSlider* master_vol_slider_ = nullptr;
+    QLabel* master_vol_label_ = nullptr;
+
+    // Open MIDI Edit Sessions & Editor Windows (1 per MIDI track)
+    std::unordered_map<std::string, MidiEditSession*> midi_sessions_;
+    std::unordered_map<std::string, MidiEditorWindow*> midi_editors_;
+
+    // Open Wave Edit Sessions & Editor Windows (1 per Audio track)
+    std::unordered_map<std::string, WaveEditSession*> wave_sessions_;
+    std::unordered_map<std::string, WaveEditorWindow*> wave_editors_;
+
+    // Open Native VST3 GUI Windows (1 per InstrumentSlot)
+    std::unordered_map<std::string, Vst3EditorWindow*> vst3_editors_;
+
+    // Bottom Virtual Keyboard & Hardware MIDI Input dock bar
+    VirtualKeyboardWidget* virtual_keyboard_ = nullptr;
+    QAction* toggle_kbd_act_ = nullptr;
+
+    QTimer* ui_timer_ = nullptr;
+
+    void setupMenus();
+    void setupTransportBar();
+    void setupCentralWorkspace();
+    void closeAllEditors();
+    void reloadEngineAndUi();
+    void rebuildTrackListUi();
+    void startAudioDeviceIfNeeded();
+    void updateWindowTitle();
+    int registerVst3Plugins(const std::vector<Vst3PluginInfo>& found);
+    void refreshMidiInputPorts();
+};
+
+} // namespace ethdaw

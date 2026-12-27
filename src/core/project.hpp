@@ -1,0 +1,102 @@
+#pragma once
+
+#include "midi_types.hpp"
+#include "types.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ethdaw {
+
+enum class InstrumentType {
+    BuiltinSynth,
+    Vst3
+};
+
+struct InstrumentSlot {
+    std::string id;          // Unique identifier (e.g. "inst_1")
+    std::string name;        // Display name
+    InstrumentType type = InstrumentType::BuiltinSynth;
+    std::string plugin_path; // Path to .vst3 bundle (for Vst3)
+    std::string class_id;    // 32-char hex FUID (for Vst3)
+    std::string state_file;  // Relative path to external state asset (e.g. "assets/states/inst_1.vststate")
+    int preset_index = 0;    // Builtin synth preset or VST program hint
+};
+
+enum class TrackKind {
+    Midi,
+    Audio
+};
+
+struct Track {
+    std::string id;
+    TrackKind kind = TrackKind::Midi;
+    std::string name;
+    std::string color_hex = "#4A90E2";
+
+    // Common mixer strip parameters
+    float volume_db = 0.0f;
+    float pan_x = 0.0f;      // -1.0 (Left) .. +1.0 (Right)
+    float pan_y = 1.0f;      // -1.0 (Rear) .. +1.0 (Front) for surround panning
+    float lfe_send_db = -120.0f;
+    bool mute = false;
+    bool solo = false;
+
+    // MIDI track fields (1 track = 1 MIDI CH + 1 InstrumentSlot)
+    std::string midi_file;     // Relative path to external SMF (e.g. "assets/midi/song.mid")
+    uint8_t midi_channel = 1;  // Fixed 1..16
+    std::string instrument_id; // References InstrumentSlot::id
+
+    // Audio track fields (1 track = 1 external multichannel WAV/FLAC file)
+    std::string audio_file;    // Relative path to external WAV/FLAC (e.g. "assets/audio/bed_5_1.flac")
+    uint32_t channels = 2;     // 1..8
+    ChannelLayout channel_layout = ChannelLayout::Stereo;
+    uint32_t channel_mask = kMaskStereo;
+    int64_t start_sample = 0;      // Placement offset on timeline
+    int64_t trim_start_sample = 0; // Non-destructive trim start within source file
+    int64_t trim_end_sample = -1;  // -1 = full file length
+    int64_t fade_in_samples = 0;
+    int64_t fade_out_samples = 0;
+    float clip_gain_db = 0.0f;
+};
+
+struct MasterBusConfig {
+    ChannelLayout layout = ChannelLayout::Stereo;
+    uint32_t channels = 2;
+    uint32_t channel_mask = kMaskStereo;
+    float volume_db = 0.0f;
+};
+
+struct Project {
+    static constexpr int kCurrentFormatVersion = 1;
+
+    int format_version = kCurrentFormatVersion;
+    std::string name = "Untitled";
+    uint32_t sample_rate = 48000;
+    uint16_t ppqn = 480;
+
+    MasterBusConfig master_bus;
+    TempoMap conductor;
+    std::vector<InstrumentSlot> instruments;
+    std::vector<Track> tracks;
+
+    // Runtime base directory of the loaded/saved .ethdaw file (not serialized)
+    std::string base_dir;
+
+    const InstrumentSlot* findInstrument(const std::string& inst_id) const;
+    const Track* findTrack(const std::string& track_id) const;
+    Track* findTrack(const std::string& track_id);
+
+    // Resolve an asset relative path against project base_dir (or return absolute path unchanged)
+    std::string resolveAssetPath(const std::string& rel_or_abs) const;
+
+    // Validate strict invariants (1 track = 1CH + 1 instrument for MIDI; 1 file 1..8ch for Audio)
+    Result validate() const;
+
+    // Save/Load .ethdaw manifest (JSON) leaving all external assets untouched as separate files
+    static Result saveFile(const std::string& ethdaw_path, const Project& project);
+    static Result loadFile(const std::string& ethdaw_path, Project& out);
+};
+
+} // namespace ethdaw

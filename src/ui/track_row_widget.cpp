@@ -1,0 +1,212 @@
+#include "ui/track_row_widget.hpp"
+
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QFileInfo>
+#include <QFrame>
+#include <cmath>
+
+namespace ethdaw {
+
+TrackRowWidget::TrackRowWidget(const Track& track,
+                               const std::vector<InstrumentSlot>& instruments,
+                               QWidget* parent)
+    : QWidget(parent), track_id_(track.id) {
+    setFixedHeight(kRowHeight);
+    setStyleSheet(
+        "QWidget { background: #262A30; color: #E2E6EE; }"
+        "QPushButton { background: #363C46; border: 1px solid #4A515E; border-radius: 3px; padding: 2px 6px; font-size: 10px; }"
+        "QPushButton:hover { background: #454D5A; }"
+        "QComboBox, QSpinBox { background: #1E2126; border: 1px solid #454C59; border-radius: 3px; padding: 1px 4px; font-size: 10px; }"
+    );
+
+    auto* outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 4, 1);
+    outer->setSpacing(6);
+
+    // Color accent bar
+    auto* color_bar = new QFrame(this);
+    color_bar->setFixedWidth(5);
+    QString accent = (track.kind == TrackKind::Midi) ? "#4A90E2" : "#2ECC71";
+    if (!track.color_hex.empty()) accent = QString::fromStdString(track.color_hex);
+    color_bar->setStyleSheet("background: " + accent + ";");
+    outer->addWidget(color_bar);
+
+    auto* body = new QVBoxLayout();
+    body->setContentsMargins(2, 4, 2, 4);
+    body->setSpacing(3);
+
+    // ---- Row 1: Badge + Track Name + M / S / Delete ----
+    auto* r1 = new QHBoxLayout();
+    r1->setSpacing(4);
+
+    auto* badge = new QLabel(this);
+    if (track.kind == TrackKind::Midi) {
+        badge->setText("MIDI");
+        badge->setStyleSheet("background: #2C5E9E; color: white; font-weight: bold; font-size: 9px; padding: 1px 4px; border-radius: 2px;");
+    } else {
+        badge->setText(QString::fromStdString("WAV " + channelLayoutToString(track.channel_layout)));
+        badge->setStyleSheet("background: #1F7A4C; color: white; font-weight: bold; font-size: 9px; padding: 1px 4px; border-radius: 2px;");
+    }
+    r1->addWidget(badge);
+
+    auto* name_lbl = new QLabel(QString::fromStdString(track.name), this);
+    name_lbl->setStyleSheet("font-weight: bold; font-size: 11px;");
+    name_lbl->setMinimumWidth(80);
+    r1->addWidget(name_lbl, 1);
+
+    mute_btn_ = new QPushButton("M", this);
+    mute_btn_->setCheckable(true);
+    mute_btn_->setChecked(track.mute);
+    mute_btn_->setFixedSize(22, 20);
+    mute_btn_->setStyleSheet(
+        "QPushButton { background: #363C46; font-weight: bold; }"
+        "QPushButton:checked { background: #D9534F; color: white; }"
+    );
+    r1->addWidget(mute_btn_);
+
+    solo_btn_ = new QPushButton("S", this);
+    solo_btn_->setCheckable(true);
+    solo_btn_->setChecked(track.solo);
+    solo_btn_->setFixedSize(22, 20);
+    solo_btn_->setStyleSheet(
+        "QPushButton { background: #363C46; font-weight: bold; }"
+        "QPushButton:checked { background: #F0AD4E; color: #111; }"
+    );
+    r1->addWidget(solo_btn_);
+
+    auto* del_btn = new QPushButton("x", this);
+    del_btn->setFixedSize(20, 20);
+    del_btn->setToolTip("Remove track");
+    r1->addWidget(del_btn);
+
+    body->addLayout(r1);
+
+    // ---- Row 2: Track-specific mapping (MIDI CH + Instrument / Audio File + Editor hook) ----
+    auto* r2 = new QHBoxLayout();
+    r2->setSpacing(4);
+
+    if (track.kind == TrackKind::Midi) {
+        auto* ch_spin = new QSpinBox(this);
+        ch_spin->setPrefix("CH");
+        ch_spin->setRange(1, 16);
+        ch_spin->setValue(track.midi_channel);
+        ch_spin->setFixedWidth(54);
+        r2->addWidget(ch_spin);
+
+        auto* inst_combo = new QComboBox(this);
+        int sel_idx = 0;
+        for (size_t i = 0; i < instruments.size(); ++i) {
+            QString label = QString::fromStdString(instruments[i].name);
+            if (instruments[i].type == InstrumentType::Vst3) label = "[VST3] " + label;
+            inst_combo->addItem(label, QString::fromStdString(instruments[i].id));
+            if (instruments[i].id == track.instrument_id) sel_idx = static_cast<int>(i);
+        }
+        inst_combo->setCurrentIndex(sel_idx);
+        r2->addWidget(inst_combo, 1);
+
+        auto* vst_btn = new QPushButton("VST", this);
+        vst_btn->setToolTip("Open Instrument Parameters / .vststate");
+        vst_btn->setFixedWidth(34);
+        r2->addWidget(vst_btn);
+
+        auto* ed_btn = new QPushButton("Edit", this);
+        ed_btn->setToolTip("Open MIDI 3-View Editor (Piano Roll / Score / Event List)");
+        ed_btn->setFixedWidth(34);
+        r2->addWidget(ed_btn);
+
+        connect(vst_btn, &QPushButton::clicked, this, [this]() {
+            emit openInstrumentRequested(QString::fromStdString(track_id_));
+        });
+
+        connect(ch_spin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int ch) {
+            emit midiChannelChanged(QString::fromStdString(track_id_), ch);
+        });
+        connect(inst_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, inst_combo](int idx) {
+            if (idx >= 0) {
+                emit instrumentChanged(QString::fromStdString(track_id_), inst_combo->itemData(idx).toString());
+            }
+        });
+        connect(ed_btn, &QPushButton::clicked, this, [this]() {
+            emit openEditorRequested(QString::fromStdString(track_id_), "midi");
+        });
+    } else {
+        QFileInfo fi(QString::fromStdString(track.audio_file));
+        auto* file_lbl = new QLabel(fi.fileName().isEmpty() ? "(no file)" : fi.fileName(), this);
+        file_lbl->setStyleSheet("color: #AEB6C4; font-size: 10px;");
+        file_lbl->setToolTip(QString::fromStdString(track.audio_file));
+        r2->addWidget(file_lbl, 1);
+
+        auto* ed_btn = new QPushButton("Wave", this);
+        ed_btn->setToolTip("Open Wave Editor (Step 5)");
+        ed_btn->setFixedWidth(40);
+        r2->addWidget(ed_btn);
+
+        connect(ed_btn, &QPushButton::clicked, this, [this]() {
+            emit openEditorRequested(QString::fromStdString(track_id_), "wave");
+        });
+    }
+    body->addLayout(r2);
+
+    // ---- Row 3: Volume slider + Pan X/Y + Live Peak Meter ----
+    auto* r3 = new QHBoxLayout();
+    r3->setSpacing(4);
+
+    vol_slider_ = new QSlider(Qt::Horizontal, this);
+    vol_slider_->setRange(-600, 60); // -60.0 .. +6.0 dB (x10)
+    vol_slider_->setValue(static_cast<int>(std::round(track.volume_db * 10.0f)));
+    vol_slider_->setFixedWidth(74);
+    r3->addWidget(vol_slider_);
+
+    vol_label_ = new QLabel(QString::number(track.volume_db, 'f', 1) + "dB", this);
+    vol_label_->setFixedWidth(40);
+    vol_label_->setStyleSheet("font-size: 9px; color: #BCC4D0;");
+    r3->addWidget(vol_label_);
+
+    pan_x_slider_ = new QSlider(Qt::Horizontal, this);
+    pan_x_slider_->setRange(-100, 100);
+    pan_x_slider_->setValue(static_cast<int>(std::round(track.pan_x * 100.0f)));
+    pan_x_slider_->setFixedWidth(44);
+    pan_x_slider_->setToolTip("Pan L/R");
+    r3->addWidget(pan_x_slider_);
+
+    pan_y_slider_ = new QSlider(Qt::Horizontal, this);
+    pan_y_slider_->setRange(-100, 100);
+    pan_y_slider_->setValue(static_cast<int>(std::round(track.pan_y * 100.0f)));
+    pan_y_slider_->setFixedWidth(36);
+    pan_y_slider_->setToolTip("Surround Pan Rear/Front");
+    r3->addWidget(pan_y_slider_);
+
+    meter_ = new MeterWidget(MeterWidget::Orientation::Horizontal, this);
+    meter_->setChannels(1, {""});
+    meter_->setFixedHeight(12);
+    r3->addWidget(meter_, 1);
+
+    body->addLayout(r3);
+    outer->addLayout(body, 1);
+
+    // Connections
+    connect(vol_slider_, &QSlider::valueChanged, this, [this](int val) {
+        float db = static_cast<float>(val) * 0.1f;
+        vol_label_->setText(QString::number(db, 'f', 1) + "dB");
+        emit volumeChanged(QString::fromStdString(track_id_), db);
+    });
+    auto emitPan = [this]() {
+        emit panChanged(QString::fromStdString(track_id_),
+                        static_cast<float>(pan_x_slider_->value()) / 100.0f,
+                        static_cast<float>(pan_y_slider_->value()) / 100.0f);
+    };
+    connect(pan_x_slider_, &QSlider::valueChanged, this, emitPan);
+    connect(pan_y_slider_, &QSlider::valueChanged, this, emitPan);
+    connect(mute_btn_, &QPushButton::toggled, this, [this](bool on) {
+        emit muteToggled(QString::fromStdString(track_id_), on);
+    });
+    connect(solo_btn_, &QPushButton::toggled, this, [this](bool on) {
+        emit soloToggled(QString::fromStdString(track_id_), on);
+    });
+    connect(del_btn, &QPushButton::clicked, this, [this]() {
+        emit removeTrackRequested(QString::fromStdString(track_id_));
+    });
+}
+
+} // namespace ethdaw

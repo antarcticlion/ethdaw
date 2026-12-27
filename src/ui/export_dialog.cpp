@@ -1,0 +1,130 @@
+#include "ui/export_dialog.hpp"
+
+#include <QApplication>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QVBoxLayout>
+
+namespace ethdaw {
+
+ExportDialog::ExportDialog(MixerEngine* engine, QWidget* parent)
+    : QDialog(parent), engine_(engine) {
+    setWindowTitle("Export Audio (WAV / FLAC)");
+    setMinimumWidth(460);
+
+    auto* main_lay = new QVBoxLayout(this);
+    auto* form = new QFormLayout();
+
+    // Output path
+    auto* path_row = new QHBoxLayout();
+    path_edit_ = new QLineEdit(this);
+    path_edit_->setPlaceholderText("output.wav or output.flac");
+    auto* browse_btn = new QPushButton("Browse...", this);
+    path_row->addWidget(path_edit_, 1);
+    path_row->addWidget(browse_btn);
+    form->addRow("Output File:", path_row);
+
+    // Format
+    format_combo_ = new QComboBox(this);
+    format_combo_->addItem("WAV 24-bit PCM (Extensible)", static_cast<int>(AudioFileFormat::WavPcm24));
+    format_combo_->addItem("WAV 16-bit PCM",              static_cast<int>(AudioFileFormat::WavPcm16));
+    format_combo_->addItem("WAV 32-bit IEEE Float",       static_cast<int>(AudioFileFormat::WavFloat32));
+    format_combo_->addItem("FLAC 24-bit Lossless",        static_cast<int>(AudioFileFormat::Flac24));
+    format_combo_->addItem("FLAC 16-bit Lossless",        static_cast<int>(AudioFileFormat::Flac16));
+    form->addRow("Format:", format_combo_);
+
+    // Master layout info + downmix option
+    QString master_info = engine_
+        ? QString::fromStdString(channelLayoutToString(engine_->masterLayout()) +
+                                 " (" + std::to_string(engine_->masterChannels()) + " ch, " +
+                                 std::to_string(engine_->sampleRate()) + " Hz)")
+        : "N/A";
+    form->addRow("Master Bus:", new QLabel(master_info, this));
+
+    downmix_chk_ = new QCheckBox("Stereo Downmix (ITU-R BS.775-3)", this);
+    downmix_chk_->setEnabled(engine_ && engine_->masterChannels() > 2);
+    form->addRow("", downmix_chk_);
+
+    tail_spin_ = new QDoubleSpinBox(this);
+    tail_spin_->setRange(0.0, 30.0);
+    tail_spin_->setSingleStep(0.5);
+    tail_spin_->setValue(1.0);
+    tail_spin_->setSuffix(" s");
+    form->addRow("Release Tail:", tail_spin_);
+
+    limiter_chk_ = new QCheckBox("Soft Safety Limiter (tanh)", this);
+    limiter_chk_->setChecked(true);
+    form->addRow("", limiter_chk_);
+
+    normalize_chk_ = new QCheckBox("Peak Normalize (-0.3 dBFS)", this);
+    form->addRow("", normalize_chk_);
+
+    main_lay->addLayout(form);
+
+    progress_ = new QProgressBar(this);
+    progress_->setRange(0, 100);
+    progress_->setValue(0);
+    main_lay->addWidget(progress_);
+
+    auto* btns = new QHBoxLayout();
+    btns->addStretch(1);
+    export_btn_ = new QPushButton("Export", this);
+    export_btn_->setDefault(true);
+    auto* cancel_btn = new QPushButton("Close", this);
+    btns->addWidget(export_btn_);
+    btns->addWidget(cancel_btn);
+    main_lay->addLayout(btns);
+
+    connect(browse_btn, &QPushButton::clicked, this, &ExportDialog::onBrowse);
+    connect(export_btn_, &QPushButton::clicked, this, &ExportDialog::onExport);
+    connect(cancel_btn, &QPushButton::clicked, this, &QDialog::reject);
+}
+
+void ExportDialog::onBrowse() {
+    QString filter = "Audio Files (*.wav *.flac);;WAV (*.wav);;FLAC (*.flac)";
+    QString path = QFileDialog::getSaveFileName(this, "Export Audio", path_edit_->text(), filter);
+    if (!path.isEmpty()) {
+        path_edit_->setText(path);
+        if (path.endsWith(".flac", Qt::CaseInsensitive)) {
+            format_combo_->setCurrentIndex(3); // FLAC 24-bit
+        }
+    }
+}
+
+void ExportDialog::onExport() {
+    if (!engine_) return;
+    QString path = path_edit_->text().trimmed();
+    if (path.isEmpty()) {
+        QMessageBox::warning(this, "Export", "Please specify an output file path.");
+        return;
+    }
+
+    ExportOptions opt;
+    opt.file_format = static_cast<AudioFileFormat>(format_combo_->currentData().toInt());
+    opt.downmix_to_stereo = downmix_chk_->isChecked();
+    opt.tail_seconds = tail_spin_->value();
+    opt.soft_limiter = limiter_chk_->isChecked();
+    opt.normalize_peak = normalize_chk_->isChecked();
+
+    export_btn_->setEnabled(false);
+    progress_->setValue(0);
+
+    Result r = engine_->exportToFile(path.toStdString(), opt, [this](double p) {
+        progress_->setValue(static_cast<int>(p * 100.0));
+        QApplication::processEvents();
+    });
+
+    export_btn_->setEnabled(true);
+    if (!r) {
+        QMessageBox::critical(this, "Export Failed", QString::fromStdString(r.error));
+    } else {
+        progress_->setValue(100);
+        QMessageBox::information(this, "Export Complete", "Exported successfully:\n" + path);
+        accept();
+    }
+}
+
+} // namespace ethdaw

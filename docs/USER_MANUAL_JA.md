@@ -1,0 +1,145 @@
+# 地 (Earth) [ETHDAW_R1] ユーザーマニュアル
+
+対象バージョン: `v1.0.0`
+
+---
+
+## 1. 概要とプロジェクト構成
+
+**地 (Earth) [ETHDAW_R1]** は、MIDI シーケンス・マルチチャンネル波形（1〜8ch）・VST3 インストゥルメントを統合して扱う DAW です。
+
+プロジェクトファイル（`.ethdaw`）はアセット分離型を採用しており、以下のようなディレクトリ構成で管理されます。
+
+```text
+my_song/
+├── project.ethdaw              # トラック構成・ミキサー・テンポ・音源割当 (JSON)
+└── assets/
+    ├── midi/
+    │   └── song.mid            # 標準 MIDI ファイル (SMF Format 0/1)
+    ├── audio/
+    │   ├── vocal_mono.wav      # 1ch〜8ch WAV (PCM16/24, Float32)
+    │   └── bed_5_1.flac        # 1ch〜8ch FLAC (16/24-bit)
+    └── states/
+        └── inst_vst3_1.vststate # VST3 プラグインのバイナリ状態保存ファイル
+```
+
+* 1 つの `.mid` ファイルを複数の MIDI トラック（例: CH1 Lead / CH2 Bass / CH10 Drums）で共有できます。
+* 日本語を含むフォルダ名・ファイル名も Linux / Windows 双方でそのまま利用できます。
+
+---
+
+## 2. メインウィンドウの操作
+
+### 2.1 メニューバー
+* **File**
+  * `New Project (Ctrl+N)`: 新規ステレオプロジェクトを作成。
+  * `Open .ethdaw... (Ctrl+O)`: 既存の `.ethdaw` プロジェクトを開く。
+  * `Save (Ctrl+S)` / `Save As...`: プロジェクトを保存。編集済みの MIDI（SMF 対象チャンネルのみ）・波形（WAV/FLAC）・全 VST3 状態（`.vststate`）も一括書き戻しされます。
+  * `Create 5.1 Demo Project...`: 5.1ch デモプロジェクトを指定フォルダへ自動生成して開く。
+  * `Export WAV / FLAC... (Ctrl+E)`: マスター出力をオフライン書き出し。
+* **Track**
+  * `Add MIDI Track (1CH + Instrument)...`: MIDI トラックを追加。
+  * `Add Audio Track (WAV / FLAC)...`: 1〜8ch 音声ファイルを波形トラックとして追加。
+* **VST3**
+  * `Load VST3 Plugin (.vst3)...`: 任意の `.vst3` バンドルまたはバイナリを登録。
+  * `Scan VST3 Folder...`: 指定フォルダ配下の VST3 インストゥルメントを再帰スキャン。
+  * `Scan System VST3 Paths`: OS 標準パス（`~/.vst3`, `/usr/local/lib/vst3`, `/usr/lib/vst3`, Windows Common Files/VST3, `ETHDAW_VST3_PATH`）をスキャン。
+  * `Save All VST3 States (.vststate)`: プロジェクト内の全 VST3 音源の状態を保存。
+* **View**
+  * `Zoom In / Out Timeline`: タイムラインの時間軸ズーム。
+  * `Virtual Keyboard / MIDI Input (Ctrl+K)`: 画面下部の仮想鍵盤＆MIDI 入力バーの表示切替。
+
+### 2.2 トランスポートバー＆マスターバス
+* **Play / Pause / Stop / Loop**: 再生制御とプロジェクト全体ループの ON/OFF。
+* **Master Bus コンボボックス**: プロジェクトのマスター出力チャンネル構成を `Mono (1ch)` / `Stereo (2ch)` / `5.0 (5ch)` / `5.1 (6ch)` / `7.0 (7ch)` / `7.1 (8ch)` からリアルタイムに切替可能。
+* **右端 MASTER BUS ストリップ**: 最大 8ch（`L, R, C, LFE, Ls, Rs, Lrs, Rrs`）の縦ピークメータとマスターフェーダー（-60.0〜+6.0 dB）。
+* ステレオ再生環境で 5.1ch / 7.1ch プロジェクトを再生する場合は、自動的に ITU-R BS.775-3 ダウンミックスでステレオモニタリングされます。
+
+### 2.3 MIX トラックビュー
+各トラック行では以下を操作できます。
+* **共通**: `M`（Mute）、`S`（Solo）、`x`（トラック削除）、音量スライダー（-60.0〜+6.0 dB）、2D サラウンドパン（左：L/R、右：Rear/Front）、トラックピークメータ。
+* **MIDI トラック**: MIDI チャンネル番号（`CH1`〜`CH16`）、割り当て音源スロット選択（内蔵シンセ／`[VST3]`）、`VST` ボタン（音源 GUI / パラメータ起動）、`Edit` ボタン（MIDI 3 ビューエディタ起動）。
+* **波形トラック**: ファイル名表示、`Wave` ボタン（マルチチャンネル・ウェーブエディタ起動）。
+
+---
+
+## 3. MIDI 3 ビューエディタ（ピアノロール・スコア・イベントリスト）
+
+MIDI トラックの `Edit` ボタンで開きます。3 つのビューは単一の `MidiEditSession` と `QUndoStack` を共有しており、どのビューでの編集も即座に他ビュー・再生エンジン・タイムラインへ反映されます。
+
+* **ツールバー**: `Undo (Ctrl+Z)` / `Redo (Ctrl+Y)`、`Tool`（`Select / Move`・`Draw Note`）、`Snap`（`1/4`〜`1/32`・`Free`）、`Clef`（スコア譜表：`Grand` 大譜表 / `Treble` ト音 / `Bass` ヘ音）、ズーム（`-` / `+`）、`View`（7 通りのレイアウト切替）、`Save SMF`。
+* **ピアノロール（左上）**:
+  * 左クリック選択、ドラッグで音高／時間移動、右端ドラッグでデュレーション伸縮。
+  * `Draw Note` モードまたはダブルクリックでノート追加、右クリックまたは `Delete` で削除。
+  * 下部ベロシティレーンをドラッグしてベロシティ編集。
+* **スコア（左下）**:
+  * 大譜表（C4 分割）／ト音記号／ヘ音記号で五線譜表示。調号・拍子記号・加線・臨時記号・音価別符頭＆符尾を描画。
+  * ノートの縦ドラッグで音高移動、横ドラッグでタイミング移動、`Draw Note` / ダブルクリックで音符挿入、右クリック / `Delete` で削除。
+* **イベントリスト（右）**:
+  * NoteOn / NoteOff / CC / ProgramChange / PitchBend 等の全イベントを Tick・`Bar:Beat:Tick`・値で一覧表示し、テーブルのインライン編集・追加（`+ Note` / `+ CC` / `+ Prog` / `+ Bend`）・削除が可能。
+
+---
+
+## 4. マルチチャンネル・ウェーブエディタ（1〜8ch）
+
+波形トラックの `Wave` ボタンで開きます。
+
+* **表示**: モノラル（1ch）から 7.1ch（8ch）まで全チャンネルを縦積み・色分け表示。`Ctrl + マウスホイール` または `+` / `-` / `Fit` でカーソル位置基準ズーム（高倍率時はサンプル単位のポリライン表示）。
+* **選択**: ドラッグで範囲選択、`Shift + クリック` で拡張、ダブルクリックで全選択、右クリックで選択解除（未選択時は全体を対象に処理）。
+* **編集ツール（すべて最大 40 段の Undo/Redo 対応）**:
+  * `Trim`: 選択範囲のみ残して前後をカット。
+  * `Delete`: 選択範囲を削除して前後を詰める。
+  * `Silence`: 選択範囲を無音化。
+  * `Fade In` / `Fade Out`: リニアフェード適用。
+  * `Norm -0.3dB`: 全チャンネル同一ゲイン（リンク正規化）で最大ピークを -0.3 dBFS に揃え、サラウンド定位バランスを維持。
+  * `+3 dB` / `-3 dB`: ゲイン調整。
+  * `Reverse`: 時間反転。
+  * `DC Fix`: チャンネルごとの DC オフセットを除去。
+* **保存**: `Save WAV/FLAC` で外部ファイルへ書き戻し。編集結果は保存前でもリアルタイム再生へ即時反映されます。
+
+---
+
+## 5. VST3 インストゥルメントの操作
+
+1. `VST3` メニューから `.vst3` を登録し、MIDI トラックの音源コンボボックスで `[VST3] <プラグイン名>` を選択します。
+2. トラックの `VST` ボタンを押すと、プラグインがネイティブ GUI (`IPlugView`) を提供している場合は埋め込みウィンドウ（Linux X11 / Windows HWND）が開きます。
+3. ネイティブ GUI 上部の `Parameters...` ボタン（または GUI 非搭載プラグインの場合の自動フォールバック）から汎用パラメータダイアログを開き、全パラメータのスライダー編集・`Reset Defaults`・`.vststate` の保存／読み込みが行えます。
+4. プロジェクトを開いた際に指定パスの `.vst3` が見つからない場合は、クラッシュせず警告を表示したうえで内蔵シンセへ安全にフォールバックします。
+
+---
+
+## 6. 仮想ピアノ鍵盤＆ハードウェア MIDI 入力
+
+画面下部の `MIDI IN & VIRTUAL KEYBOARD` バーから、トランスポート再生中・停止中を問わず対象 MIDI トラックの音源（VST3／内蔵シンセ）をリアルタイム試奏できます。
+
+* **Target**: 演奏信号を送る MIDI トラックを選択。
+* **PC キーボード演奏**（鍵盤エリアをクリックしてフォーカス）:
+  * 白鍵: `A` (C), `S` (D), `D` (E), `F` (F), `G` (G), `H` (A), `J` (B), `K` (C+1), `L` (D+1), `;` (E+1)
+  * 黒鍵: `W` (C#), `E` (D#), `T` (F#), `Y` (G#), `U` (A#), `O` (C#+1), `P` (D#+1)
+* **ハードウェア MIDI (`HW MIDI`)**: `Scan` で ALSA RawMIDI / `/dev/snd/midi*`（Linux）または WinMM MIDI ポート（Windows）を列挙し、`Connect` で接続。受信ノートは鍵盤上にリアルタイムハイライトされます。
+
+---
+
+## 7. 音声書き出し（Export）と CLI リファレンス
+
+`File -> Export WAV / FLAC...` またはコマンドライン `ethdaw_cli` でオフラインバウンスを実行できます。
+
+```bash
+# プロジェクト概要表示
+ethdaw_cli info <project.ethdaw>
+
+# 5.1ch / 7.1ch / stereo デモプロジェクト生成
+ethdaw_cli create-demo <output_dir> [--layout=stereo|5.1|7.1]
+
+# オフライン書き出し
+ethdaw_cli export <project.ethdaw> -o <out.wav|out.flac> \
+    [--format=auto|wav16|wav24|wav32f|flac16|flac24] \
+    [--stereo-downmix] [--tail=1.0] [--normalize] [--limiter]
+
+# CLI リアルタイム再生
+ethdaw_cli play <project.ethdaw> [--backend=auto|miniaudio|pulse|alsa|winmm|null] [--seconds=0]
+
+# VST3 スキャン & 情報表示
+ethdaw_cli scan-vst3 [directory] [--instruments-only]
+ethdaw_cli vst3-info <plugin.vst3> [--class-id=<hex>]
+```

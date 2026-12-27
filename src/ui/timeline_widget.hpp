@@ -1,0 +1,60 @@
+#pragma once
+
+#include "engine/mixer_engine.hpp"
+#include "ui/track_row_widget.hpp"
+
+#include <QWidget>
+#include <cstdint>
+#include <vector>
+
+namespace ethdaw {
+
+// Custom QPainter timeline aligned with TrackRowWidget rows
+class TimelineWidget : public QWidget {
+    Q_OBJECT
+public:
+    static constexpr int kRulerHeight = 26;
+
+    explicit TimelineWidget(QWidget* parent = nullptr);
+
+    void setEngine(MixerEngine* engine);
+    void rebuildCache();
+    void setPlayheadSample(int64_t sample);
+    void setPixelsPerSecond(double pps);
+    double pixelsPerSecond() const { return pixels_per_sec_; }
+
+signals:
+    void seekRequested(int64_t sample);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+
+private:
+    struct MidiPreviewNote {
+        double start_sec = 0.0;
+        double end_sec = 0.0;
+        uint8_t pitch = 60;
+    };
+    struct TrackLaneCache {
+        TrackKind kind = TrackKind::Midi;
+        QColor color;
+        double start_sec = 0.0;
+        double duration_sec = 0.0;
+        std::vector<MidiPreviewNote> midi_notes;
+        // Downsampled mono peak envelope (0..1) at 200 bins/sec for fast waveform preview
+        std::vector<float> wave_peaks;
+        uint32_t audio_channels = 2;
+    };
+
+    MixerEngine* engine_ = nullptr;
+    int64_t playhead_sample_ = 0;
+    double pixels_per_sec_ = 120.0;
+    std::vector<TrackLaneCache> lanes_;
+
+    void seekAtX(int x);
+    void updateContentSize();
+};
+
+} // namespace ethdaw
