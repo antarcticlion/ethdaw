@@ -221,13 +221,17 @@ Result Vst3Scanner::scanBundle(const std::string& bundle_or_binary_path,
     }
 
     vst3::PFactoryInfo finfo{};
-    factory->getFactoryInfo(&finfo);
+    if (factory->getFactoryInfo(&finfo) != vst3::kResultOk) {
+        std::memset(&finfo, 0, sizeof(finfo));
+    }
     std::string default_vendor = finfo.vendor;
 
     vst3::IPluginFactory2* factory2 = nullptr;
     factory->queryInterface(vst3::kIPluginFactory2IID.data, reinterpret_cast<void**>(&factory2));
 
     vst3::int32 count = factory->countClasses();
+    if (count < 0) count = 0;
+    if (count > 64) count = 64; // sanity clamp against misbehaving factories
     for (vst3::int32 i = 0; i < count; ++i) {
         Vst3PluginInfo pi;
         pi.bundle_path = utf8FromFsPath(fsPathFromUtf8(bundle_or_binary_path).lexically_normal());
