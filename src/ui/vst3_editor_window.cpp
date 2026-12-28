@@ -243,8 +243,10 @@ Vst3EditorWindow::Vst3EditorWindow(MixerEngine* engine,
     blay->addStretch(1);
 
     auto* params_btn = new QPushButton("Parameters...", bar);
+    auto* load_btn   = new QPushButton("Load .vststate", bar);
     auto* save_btn   = new QPushButton("Save .vststate", bar);
     blay->addWidget(params_btn);
+    blay->addWidget(load_btn);
     blay->addWidget(save_btn);
     lay->addWidget(bar);
 
@@ -262,6 +264,7 @@ Vst3EditorWindow::Vst3EditorWindow(MixerEngine* engine,
         emit openGenericParamsRequested(QString::fromStdString(slot_.id));
     });
     connect(save_btn, &QPushButton::clicked, this, &Vst3EditorWindow::onSaveState);
+    connect(load_btn, &QPushButton::clicked, this, &Vst3EditorWindow::onLoadState);
 }
 
 Vst3EditorWindow::~Vst3EditorWindow() {
@@ -423,6 +426,21 @@ void Vst3EditorWindow::onSaveState() {
     } else {
         resolved_state_path_ = target;
         emit stateSaved(QString::fromStdString(slot_.id), QString::fromStdString(target));
+    }
+}
+
+void Vst3EditorWindow::onLoadState() {
+    if (!engine_) return;
+    QString p = QFileDialog::getOpenFileName(this, "Load VST3 State",
+                                             QString::fromStdString(resolved_state_path_),
+                                             "VST3 State (*.vststate);;All Files (*)");
+    if (p.isEmpty()) return;
+    Result r = engine_->loadInstrumentState(slot_.id, p.toStdString());
+    if (!r) {
+        QMessageBox::critical(this, "Load State Failed", QString::fromStdString(r.error));
+    } else {
+        resolved_state_path_ = p.toStdString();
+        emit stateLoaded(QString::fromStdString(slot_.id), p);
     }
 }
 

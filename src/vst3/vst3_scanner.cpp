@@ -77,6 +77,7 @@ std::vector<std::string> Vst3Scanner::defaultSearchPaths() {
 #if defined(_WIN32)
     std::string local_app = getEnvUtf8("LOCALAPPDATA");
     if (!local_app.empty()) {
+        dirs.push_back(local_app + "/Programs/VST3");
         dirs.push_back(local_app + "/Programs/Common/VST3");
     }
     std::string common_pf = getEnvUtf8("COMMONPROGRAMFILES");
@@ -85,6 +86,7 @@ std::vector<std::string> Vst3Scanner::defaultSearchPaths() {
     } else {
         dirs.push_back("C:/Program Files/Common Files/VST3");
     }
+    dirs.push_back("C:/Program Files/VST3");
 #else
     std::string home = getEnvUtf8("HOME");
     if (!home.empty()) {

@@ -1153,6 +1153,9 @@ Vst3EditorWindow* MainWindow::openVst3NativeEditor(const QString& track_id) {
     connect(win, &Vst3EditorWindow::stateSaved, this, [this](const QString&, const QString& path) {
         statusBar()->showMessage("Saved VST3 state: " + path, 3500);
     });
+    connect(win, &Vst3EditorWindow::stateLoaded, this, [this](const QString&, const QString& path) {
+        statusBar()->showMessage("Loaded VST3 state: " + path, 3500);
+    });
     connect(win, &QObject::destroyed, this, [this, iid]() {
         vst3_editors_.erase(iid);
         rebuildPluginBar();

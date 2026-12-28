@@ -48,6 +48,7 @@ public:
 signals:
     void openGenericParamsRequested(const QString& inst_id);
     void stateSaved(const QString& inst_id, const QString& state_path);
+    void stateLoaded(const QString& inst_id, const QString& state_path);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -55,6 +56,7 @@ protected:
 
 private slots:
     void onSaveState();
+    void onLoadState();
 
 private:
     friend class Vst3HostPlugFrame;

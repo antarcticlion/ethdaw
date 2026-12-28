@@ -6,8 +6,81 @@
 #include <deque>
 #include <fstream>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <iconv.h>
+#endif
+
 namespace ethdaw {
 namespace {
+
+bool isValidUtf8Text(const std::string& s) {
+    const auto* p = reinterpret_cast<const uint8_t*>(s.data());
+    const size_t n = s.size();
+    size_t i = 0;
+    while (i < n) {
+        const uint8_t c = p[i];
+        if (c < 0x80) { ++i; continue; }
+        size_t cont = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) { cont = 1; cp = c & 0x1F; if (cp < 2) return false; }
+        else if ((c & 0xF0) == 0xE0) { cont = 2; cp = c & 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { cont = 3; cp = c & 0x07; if (cp > 4) return false; }
+        else return false;
+        if (i + cont >= n) return false;
+        for (size_t k = 1; k <= cont; ++k) {
+            const uint8_t cc = p[i + k];
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (cont == 2 && cp < 0x800) return false;
+        if (cont == 3 && (cp < 0x10000 || cp > 0x10FFFF)) return false;
+        if (cp >= 0xD800 && cp <= 0xDFFF) return false;
+        i += cont + 1;
+    }
+    return true;
+}
+
+// SMF text meta events in Japanese files are usually Shift_JIS (CP932).
+// Decode to UTF-8 (leaving already-UTF-8 text untouched) so track names
+// display correctly; fall back to the raw bytes on any failure.
+std::string decodeSmfTextMeta(const uint8_t* data, size_t len) {
+    while (len > 0 && data[len - 1] == 0) --len;
+    std::string raw(reinterpret_cast<const char*>(data), len);
+    if (raw.empty() || isValidUtf8Text(raw)) return raw;
+#if defined(_WIN32)
+    const int wlen = MultiByteToWideChar(932, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
+    if (wlen > 0) {
+        std::wstring wide(static_cast<size_t>(wlen), L'\0');
+        if (MultiByteToWideChar(932, 0, raw.data(), static_cast<int>(raw.size()), wide.data(), wlen) == wlen) {
+            const int ulen = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, nullptr, 0, nullptr, nullptr);
+            if (ulen > 0) {
+                std::string out(static_cast<size_t>(ulen), '\0');
+                if (WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, out.data(), ulen, nullptr, nullptr) == ulen)
+                    return out;
+            }
+        }
+    }
+    return raw;
+#else
+    iconv_t cd = iconv_open("UTF-8", "CP932");
+    if (cd == reinterpret_cast<iconv_t>(-1)) return raw;
+    std::string out(raw.size() * 3 + 16, '\0');
+    char* in_ptr = out.empty() ? nullptr : const_cast<char*>(raw.data());
+    size_t in_left = raw.size();
+    char* out_ptr = out.data();
+    size_t out_left = out.size();
+    const size_t r = iconv(cd, &in_ptr, &in_left, &out_ptr, &out_left);
+    iconv_close(cd);
+    if (r == static_cast<size_t>(-1)) return raw;
+    out.resize(out.size() - out_left);
+    return out;
+#endif
+}
 
 uint16_t readBE16(const uint8_t* p) {
     return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
@@ -269,7 +342,7 @@ Result SmfIO::decodeBytes(const std::vector<uint8_t>& data, SmfFile& out) {
                 pos += meta_len;
 
                 if (meta_type == 0x03 && track.name.empty()) {
-                    track.name.assign(ev.bytes.begin(), ev.bytes.end());
+                    track.name = decodeSmfTextMeta(ev.bytes.data(), ev.bytes.size());
                 }
                 if (meta_type == 0x2F) {
                     // End of Track; don't store synthetic EOT in event array, jump to chunk_end
