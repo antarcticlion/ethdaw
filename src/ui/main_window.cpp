@@ -431,6 +431,13 @@ bool MainWindow::openProjectFile(const QString& ethdaw_path) {
     project_ = std::move(loaded);
     current_project_path_ = ethdaw_path.toStdString();
     reloadEngineAndUi();
+    // The startup scan registers plugins into whatever project is open at
+    // that moment; re-scan so installed instruments (e.g. KinokoLive) that
+    // are not saved in this project still appear in track selectors.
+    QTimer::singleShot(300, this, [this]() {
+        auto found = Vst3Scanner::scanDefaultPaths(true);
+        if (!found.empty()) registerVst3Plugins(found);
+    });
     statusBar()->showMessage("Loaded: " + ethdaw_path, 4000);
     return true;
 }
