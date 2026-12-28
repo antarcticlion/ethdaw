@@ -48,6 +48,17 @@ ExportDialog::ExportDialog(MixerEngine* engine, QWidget* parent)
     downmix_chk_->setEnabled(engine_ && engine_->masterChannels() > 2);
     form->addRow("", downmix_chk_);
 
+    // Track selection: all tracks, or a single track bounce
+    track_combo_ = new QComboBox(this);
+    track_combo_->addItem("All Tracks", QString());
+    if (engine_) {
+        for (const auto& t : engine_->project().tracks) {
+            track_combo_->addItem(QString::fromStdString(t.name),
+                                  QString::fromStdString(t.id));
+        }
+    }
+    form->addRow("Track:", track_combo_);
+
     tail_spin_ = new QDoubleSpinBox(this);
     tail_spin_->setRange(0.0, 30.0);
     tail_spin_->setSingleStep(0.5);
@@ -70,6 +81,10 @@ ExportDialog::ExportDialog(MixerEngine* engine, QWidget* parent)
     main_lay->addWidget(progress_);
 
     auto* btns = new QHBoxLayout();
+    status_label_ = new QLabel("Export executing...", this);
+    status_label_->setStyleSheet("color: #FF4444; font-weight: bold;");
+    status_label_->setVisible(false);
+    btns->addWidget(status_label_);
     btns->addStretch(1);
     export_btn_ = new QPushButton("Export", this);
     export_btn_->setDefault(true);
@@ -106,17 +121,24 @@ void ExportDialog::onExport() {
     opt.file_format = static_cast<AudioFileFormat>(format_combo_->currentData().toInt());
     opt.downmix_to_stereo = downmix_chk_->isChecked();
     opt.tail_seconds = tail_spin_->value();
+    opt.only_track_id = track_combo_ ? track_combo_->currentData().toString().toStdString()
+                                     : std::string();
     opt.soft_limiter = limiter_chk_->isChecked();
     opt.normalize_peak = normalize_chk_->isChecked();
 
     export_btn_->setEnabled(false);
     progress_->setValue(0);
+    if (status_label_) {
+        status_label_->setVisible(true);
+        QApplication::processEvents(); // paint before the blocking render
+    }
 
     Result r = engine_->exportToFile(path.toStdString(), opt, [this](double p) {
         progress_->setValue(static_cast<int>(p * 100.0));
         QApplication::processEvents();
     });
 
+    if (status_label_) status_label_->setVisible(false);
     export_btn_->setEnabled(true);
     if (!r) {
         QMessageBox::critical(this, "Export Failed", QString::fromStdString(r.error));

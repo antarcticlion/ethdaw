@@ -57,6 +57,11 @@ void WaveEditSession::setDirty(bool d) {
     }
 }
 
+void WaveEditSession::setInitialBuffer(AudioBuffer buf) {
+    buf_ = std::move(buf);
+    emit bufferChanged();
+}
+
 void WaveEditSession::commitBuffer(AudioBuffer next, const QString& description) {
     AudioBuffer before = buf_;
     undo_stack_.push(new WaveSnapshotCommand(this, std::move(before), std::move(next), description));

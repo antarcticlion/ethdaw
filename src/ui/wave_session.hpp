@@ -28,6 +28,7 @@ public:
     void setFilePath(const std::string& path) { file_path_ = path; }
 
     const AudioBuffer& buffer() const { return buf_; }
+    void setInitialBuffer(AudioBuffer buf); // deferred load (window shown first)
     QUndoStack* undoStack() { return &undo_stack_; }
     bool isDirty() const { return dirty_; }
 

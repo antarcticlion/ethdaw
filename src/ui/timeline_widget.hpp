@@ -13,7 +13,8 @@ namespace ethdaw {
 class TimelineWidget : public QWidget {
     Q_OBJECT
 public:
-    static constexpr int kRulerHeight = 26;
+    // Two stacked ruler rows: bar numbers (top) and seconds (bottom)
+    static constexpr int kRulerHeight = 42;
 
     explicit TimelineWidget(QWidget* parent = nullptr);
 
@@ -43,12 +44,15 @@ private:
         double start_sec = 0.0;
         double duration_sec = 0.0;
         std::vector<MidiPreviewNote> midi_notes;
+        uint8_t pitch_min = 0;
+        uint8_t pitch_max = 127;
         // Downsampled mono peak envelope (0..1) at 200 bins/sec for fast waveform preview
         std::vector<float> wave_peaks;
         uint32_t audio_channels = 2;
     };
 
     MixerEngine* engine_ = nullptr;
+    TempoMap conductor_; // cached at rebuildCache() for bar/beat grid drawing
     int64_t playhead_sample_ = 0;
     double pixels_per_sec_ = 120.0;
     std::vector<TrackLaneCache> lanes_;

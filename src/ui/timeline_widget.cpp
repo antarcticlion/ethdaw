@@ -18,10 +18,19 @@ void TimelineWidget::setEngine(MixerEngine* engine) {
 }
 
 void TimelineWidget::setPlayheadSample(int64_t sample) {
-    if (playhead_sample_ != sample) {
-        playhead_sample_ = sample;
-        update();
-    }
+    if (playhead_sample_ == sample) return;
+    // Repaint only the old/new playhead columns instead of the whole widget.
+    auto colOf = [this](int64_t s) {
+        if (!engine_ || engine_->sampleRate() == 0) return -1;
+        double sec = static_cast<double>(s) / static_cast<double>(engine_->sampleRate());
+        return static_cast<int>(std::round(sec * pixels_per_sec_));
+    };
+    const int old_x = colOf(playhead_sample_);
+    playhead_sample_ = sample;
+    const int new_x = colOf(sample);
+    if (old_x >= 0) update(QRect(old_x - 2, 0, 5, height()));
+    if (new_x >= 0 && new_x != old_x) update(QRect(new_x - 2, 0, 5, height()));
+    if (old_x < 0 && new_x < 0) update();
 }
 
 void TimelineWidget::setPixelsPerSecond(double pps) {
@@ -32,6 +41,7 @@ void TimelineWidget::setPixelsPerSecond(double pps) {
 
 void TimelineWidget::rebuildCache() {
     lanes_.clear();
+    if (engine_) conductor_ = engine_->effectiveConductor();
     if (!engine_) {
         updateContentSize();
         update();
@@ -64,6 +74,14 @@ void TimelineWidget::rebuildCache() {
                     double s1 = lane_map.tickToSeconds(n.start_tick + n.duration_ticks);
                     lane.midi_notes.push_back({s0, s1, n.pitch});
                     max_end = std::max(max_end, s1);
+                }
+                if (!doc.notes.empty()) {
+                    lane.pitch_min = 127;
+                    lane.pitch_max = 0;
+                    for (const auto& n : doc.notes) {
+                        lane.pitch_min = std::min(lane.pitch_min, n.pitch);
+                        lane.pitch_max = std::max(lane.pitch_max, n.pitch);
+                    }
                 }
                 lane.start_sec = 0.0;
                 lane.duration_sec = max_end;
@@ -116,9 +134,10 @@ void TimelineWidget::updateContentSize() {
     resize(w, h);
 }
 
-void TimelineWidget::paintEvent(QPaintEvent*) {
+void TimelineWidget::paintEvent(QPaintEvent* event) {
     QPainter p(this);
-    p.fillRect(rect(), QColor(28, 31, 36));
+    const QRect vis = event ? event->rect() : rect();
+    p.fillRect(vis, QColor(28, 31, 36));
 
     // ---- 1. Top Ruler ----
     p.fillRect(0, 0, width(), kRulerHeight, QColor(36, 40, 48));
@@ -130,15 +149,19 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
     rf.setPointSize(8);
     p.setFont(rf);
 
-    for (double s = 0.0; s * pixels_per_sec_ < width(); s += sec_step) {
+    // Ruler rows: seconds (bottom row, labels every 10 s) here; bar numbers
+    // (top row) are drawn with the musical grid below. Full-height lane
+    // lines are the bar/beat grid.
+    p.setPen(QColor(52, 58, 68));
+    p.drawLine(0, 21, width(), 21);
+    const double s_begin = std::max(0.0, std::floor((vis.x() / pixels_per_sec_) / sec_step) * sec_step);
+    for (double s = s_begin; s * pixels_per_sec_ < vis.right() + 1; s += sec_step) {
         int x = static_cast<int>(std::round(s * pixels_per_sec_));
         bool major = (std::fabs(s - std::round(s)) < 1e-4);
-        p.setPen(major ? QColor(62, 68, 78) : QColor(42, 46, 54));
-        p.drawLine(x, kRulerHeight, x, height());
         p.setPen(QColor(150, 158, 170));
-        p.drawLine(x, major ? 6 : 14, x, kRulerHeight - 1);
-        if (major) {
-            p.drawText(x + 3, 14, QString::number(s, 'f', 0) + "s");
+        p.drawLine(x, major ? 24 : 33, x, kRulerHeight - 1);
+        if (major && std::fmod(s, 5.0) < 1e-4) {
+            p.drawText(x + 3, 36, QString::number(s, 'f', 0) + "s");
         }
     }
 
@@ -146,6 +169,7 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
     for (size_t i = 0; i < lanes_.size(); ++i) {
         int y0 = kRulerHeight + static_cast<int>(i) * TrackRowWidget::kRowHeight;
         int rh = TrackRowWidget::kRowHeight;
+        if (y0 + rh < vis.y() || y0 > vis.bottom()) continue; // lane outside exposed rect
         const auto& lane = lanes_[i];
 
         // Alternating lane background
@@ -166,20 +190,17 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
         p.drawRect(clip_rect);
 
         if (lane.kind == TrackKind::Midi) {
-            // Draw mini MIDI note bars
+            // Draw mini MIDI note bars (only those intersecting the exposed rect)
             if (!lane.midi_notes.empty()) {
-                uint8_t min_p = 127, max_p = 0;
-                for (const auto& n : lane.midi_notes) {
-                    min_p = std::min(min_p, n.pitch);
-                    max_p = std::max(max_p, n.pitch);
-                }
-                int span = std::max(12, static_cast<int>(max_p) - static_cast<int>(min_p) + 2);
+                const int span = std::max(12, static_cast<int>(lane.pitch_max) - static_cast<int>(lane.pitch_min) + 2);
                 QColor note_col = lane.color.lighter(135);
                 for (const auto& n : lane.midi_notes) {
                     int nx0 = static_cast<int>(std::round(n.start_sec * pixels_per_sec_));
+                    if (nx0 > vis.right()) break; // notes are in start order
                     int nx1 = static_cast<int>(std::round(n.end_sec * pixels_per_sec_));
+                    if (nx1 < vis.x()) continue;
                     int nw = std::max(2, nx1 - nx0);
-                    double norm = static_cast<double>(n.pitch - min_p) / static_cast<double>(span);
+                    double norm = static_cast<double>(n.pitch - lane.pitch_min) / static_cast<double>(span);
                     int ny = clip_rect.bottom() - 4 - static_cast<int>(norm * (clip_rect.height() - 8));
                     p.fillRect(nx0, ny, nw, 3, note_col);
                 }
@@ -190,13 +211,56 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
             int half_h = (clip_rect.height() - 6) / 2;
             p.setPen(lane.color.lighter(130));
             constexpr double kBinsPerSec = 200.0;
-            for (int px = 0; px < clip_w; ++px) {
+            const int px0 = std::max(0, vis.x() - clip_x);
+            const int px1 = std::min(clip_w, vis.right() - clip_x + 1);
+            for (int px = px0; px < px1; ++px) {
                 double sec = static_cast<double>(px) / pixels_per_sec_;
                 size_t bin = static_cast<size_t>(sec * kBinsPerSec);
                 if (bin < lane.wave_peaks.size()) {
                     int amp = static_cast<int>(std::clamp(lane.wave_peaks[bin], 0.0f, 1.0f) * half_h);
                     p.drawLine(clip_x + px, mid_y - amp, clip_x + px, mid_y + amp);
                 }
+            }
+        }
+    }
+
+    // ---- 2b. Bar/beat grid (musical positions from the tempo map) ----
+    if (engine_ && !conductor_.time_signatures.empty() && pixels_per_sec_ > 0) {
+        const double sec1 = static_cast<double>(vis.right() + 1) / pixels_per_sec_;
+        const int64_t ppqn = std::max<int64_t>(1, conductor_.ppqn);
+        const auto& sigs = conductor_.time_signatures;
+        int bar_num = 1;
+        bool done = false;
+        for (size_t si = 0; si < sigs.size() && !done; ++si) {
+            const int64_t seg_start = sigs[si].tick;
+            const int64_t seg_end = (si + 1 < sigs.size()) ? sigs[si + 1].tick : INT64_MAX / 4;
+            const int64_t den = std::max<int64_t>(1, sigs[si].denominator);
+            const int64_t beat_len = std::max<int64_t>(1, ppqn * 4 / den);
+            const int64_t bar_len = beat_len * std::max<int64_t>(1, sigs[si].numerator);
+            for (int64_t bt = seg_start; bt < seg_end; bt += bar_len, ++bar_num) {
+                const double bsec = conductor_.tickToSeconds(bt);
+                if (bsec > sec1) { done = true; break; }
+                const int bx = static_cast<int>(std::round(bsec * pixels_per_sec_));
+                // Beat lines inside this bar (faint)
+                p.setPen(QColor(52, 58, 68));
+                for (int64_t beat = bt + beat_len; beat < bt + bar_len; beat += beat_len) {
+                    const int x = static_cast<int>(std::round(conductor_.tickToSeconds(beat) * pixels_per_sec_));
+                    if (x >= vis.x() && x <= vis.right())
+                        p.drawLine(x, kRulerHeight, x, height());
+                }
+                // Bar line (stronger) + bar number in the top ruler. The
+                // number must be redrawn whenever its glyphs intersect the
+                // exposed rect, even if the bar line itself is just outside
+                // it (playhead column repaints would otherwise eat digits).
+                const QString num = QString::number(bar_num);
+                const int tw = p.fontMetrics().horizontalAdvance(num);
+                if (bx + 3 > vis.right() || bx + 3 + tw < vis.x()) continue;
+                if (bx >= vis.x() && bx <= vis.right()) {
+                    p.setPen(QColor(105, 116, 132));
+                    p.drawLine(bx, kRulerHeight, bx, height());
+                }
+                p.setPen(QColor(190, 200, 215));
+                p.drawText(bx + 3, 14, num);
             }
         }
     }

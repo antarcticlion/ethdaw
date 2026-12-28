@@ -3,6 +3,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QTimer>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,7 @@ WaveEditorWidget::WaveEditorWidget(WaveEditSession* session, QWidget* parent)
             if (sel_end_ > n) sel_end_ = n;
             if (sel_end_ <= sel_start_) { sel_start_ = 0; sel_end_ = 0; }
             rebuildPeakPyramid();
+            wave_cache_valid_ = false;
             clampScroll();
             emit selectionChanged(sel_start_, sel_end_);
             update();
@@ -68,6 +70,7 @@ void WaveEditorWidget::setSamplesPerPixel(double spp) {
     double max_spp = std::max(1.0, static_cast<double>(session_->buffer().numFrames()) /
                                        std::max(100.0, static_cast<double>(width() - kChannelLabelWidth)));
     samples_per_px_ = std::clamp(spp, 0.25, std::max(max_spp * 1.2, 64.0));
+    wave_cache_valid_ = false;
     clampScroll();
     update();
 }
@@ -85,6 +88,7 @@ void WaveEditorWidget::zoomFit() {
     int view_w = std::max(200, width() - kChannelLabelWidth - 8);
     samples_per_px_ = std::max(0.25, static_cast<double>(session_->buffer().numFrames()) / static_cast<double>(view_w));
     scroll_frame_ = 0.0;
+    wave_cache_valid_ = false;
     update();
 }
 
@@ -118,10 +122,21 @@ void WaveEditorWidget::selectAll() {
 }
 
 void WaveEditorWidget::setPlayheadFrame(int64_t local_frame) {
-    if (playhead_frame_ != local_frame) {
-        playhead_frame_ = local_frame;
-        update();
-    }
+    if (playhead_frame_ == local_frame) return;
+    const int old_x = frameToX(static_cast<double>(playhead_frame_));
+    playhead_frame_ = local_frame;
+    const int new_x = frameToX(static_cast<double>(local_frame));
+    if (old_x == new_x) return; // sub-pixel move: nothing visible changed
+    if (old_x >= 0 && old_x < width()) update(QRect(old_x - 2, 0, 5, height()));
+    if (new_x >= 0 && new_x < width()) update(QRect(new_x - 2, 0, 5, height()));
+}
+
+void WaveEditorWidget::setLoading(bool loading) {
+    if (loading_ == loading) return;
+    loading_ = loading;
+    if (loading) loading_painted_ = false;
+    wave_cache_valid_ = false;
+    update();
 }
 
 int WaveEditorWidget::frameToX(double frame) const {
@@ -163,15 +178,61 @@ WaveEditorWidget::PeakPair WaveEditorWidget::queryPeak(size_t ch, size_t f0, siz
     return {mn, mx};
 }
 
-void WaveEditorWidget::paintEvent(QPaintEvent*) {
+void WaveEditorWidget::paintEvent(QPaintEvent* event) {
     QPainter p(this);
-    p.fillRect(rect(), QColor(22, 25, 30));
     if (!session_ || session_->buffer().empty()) {
+        p.fillRect(rect(), QColor(22, 25, 30));
         p.setPen(QColor(150, 158, 170));
-        p.drawText(rect(), Qt::AlignCenter, "(No audio data)");
+        p.drawText(rect(), Qt::AlignCenter, loading_ ? "Loading..." : "(No audio data)");
+        if (loading_ && !loading_painted_) {
+            loading_painted_ = true;
+            QTimer::singleShot(0, this, [this]() { emit firstPaintDone(); });
+        }
         return;
     }
 
+    if (!wave_cache_valid_ || wave_cache_.size() != size()) {
+        wave_cache_ = QPixmap(size());
+        wave_cache_valid_ = !wave_cache_.isNull();
+        if (wave_cache_valid_) {
+            QPainter cp(&wave_cache_);
+            renderStaticLayer(cp);
+        }
+    }
+    if (wave_cache_valid_) {
+        p.drawPixmap(event->rect(), wave_cache_, event->rect());
+    } else {
+        renderStaticLayer(p);
+    }
+
+    const AudioBuffer& buf = session_->buffer();
+    const size_t nf = buf.numFrames();
+    const int wave_x0 = kChannelLabelWidth;
+
+    // ---- 3. Selection Overlay ----
+    if (hasSelection()) {
+        int sx0 = std::max(wave_x0, frameToX(static_cast<double>(sel_start_)));
+        int sx1 = std::min(width(), frameToX(static_cast<double>(sel_end_)));
+        if (sx1 > sx0) {
+            p.fillRect(sx0, kRulerHeight, sx1 - sx0, height() - kRulerHeight, QColor(74, 144, 226, 65));
+            p.setPen(QColor(110, 180, 255));
+            p.drawLine(sx0, kRulerHeight, sx0, height());
+            p.drawLine(sx1, kRulerHeight, sx1, height());
+        }
+    }
+
+    // ---- 4. Playhead ----
+    if (playhead_frame_ >= 0 && playhead_frame_ <= static_cast<int64_t>(nf)) {
+        int px = frameToX(static_cast<double>(playhead_frame_));
+        if (px >= wave_x0 && px <= width()) {
+            p.setPen(QPen(QColor(235, 77, 75), 2));
+            p.drawLine(px, 0, px, height());
+        }
+    }
+}
+
+void WaveEditorWidget::renderStaticLayer(QPainter& p) const {
+    p.fillRect(rect(), QColor(22, 25, 30));
     const AudioBuffer& buf = session_->buffer();
     uint32_t nch = static_cast<uint32_t>(buf.numChannels());
     size_t nf = buf.numFrames();
@@ -292,26 +353,6 @@ void WaveEditorWidget::paintEvent(QPaintEvent*) {
         p.restore();
     }
 
-    // ---- 3. Selection Overlay ----
-    if (hasSelection()) {
-        int sx0 = std::max(wave_x0, frameToX(static_cast<double>(sel_start_)));
-        int sx1 = std::min(width(), frameToX(static_cast<double>(sel_end_)));
-        if (sx1 > sx0) {
-            p.fillRect(sx0, kRulerHeight, sx1 - sx0, height() - kRulerHeight, QColor(74, 144, 226, 65));
-            p.setPen(QColor(110, 180, 255));
-            p.drawLine(sx0, kRulerHeight, sx0, height());
-            p.drawLine(sx1, kRulerHeight, sx1, height());
-        }
-    }
-
-    // ---- 4. Playhead ----
-    if (playhead_frame_ >= 0 && playhead_frame_ <= static_cast<int64_t>(nf)) {
-        int px = frameToX(static_cast<double>(playhead_frame_));
-        if (px >= wave_x0 && px <= width()) {
-            p.setPen(QPen(QColor(235, 77, 75), 2));
-            p.drawLine(px, 0, px, height());
-        }
-    }
 }
 
 void WaveEditorWidget::mousePressEvent(QMouseEvent* event) {
@@ -365,11 +406,13 @@ void WaveEditorWidget::wheelEvent(QWheelEvent* event) {
         double factor = (dy > 0) ? 0.72 : 1.38;
         setSamplesPerPixel(samples_per_px_ * factor);
         scroll_frame_ = anchor - std::max(0, cur_x - kChannelLabelWidth) * samples_per_px_;
+        wave_cache_valid_ = false;
         clampScroll();
         update();
     } else {
         int delta = (dx != 0) ? dx : dy;
         scroll_frame_ -= (static_cast<double>(delta) * 0.4) * samples_per_px_;
+        wave_cache_valid_ = false;
         clampScroll();
         update();
     }
@@ -377,6 +420,7 @@ void WaveEditorWidget::wheelEvent(QWheelEvent* event) {
 
 void WaveEditorWidget::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    wave_cache_valid_ = false;
     clampScroll();
 }
 

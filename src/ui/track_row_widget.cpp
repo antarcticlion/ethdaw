@@ -2,6 +2,9 @@
 
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QEvent>
+#include <QMouseEvent>
+#include <QSignalBlocker>
 #include <QFileInfo>
 #include <QFrame>
 #include <cmath>
@@ -68,6 +71,8 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     solo_btn_ = new QPushButton("S", this);
     solo_btn_->setCheckable(true);
     solo_btn_->setChecked(track.solo);
+    solo_btn_->setToolTip("Solo（Ctrl/Shift+クリックでこのトラックだけ再生）");
+    solo_btn_->installEventFilter(this);
     solo_btn_->setFixedSize(22, 20);
     solo_btn_->setStyleSheet(
         "QPushButton { background: #363C46; font-weight: bold; }"
@@ -207,6 +212,30 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     connect(del_btn, &QPushButton::clicked, this, [this]() {
         emit removeTrackRequested(QString::fromStdString(track_id_));
     });
+}
+
+void TrackRowWidget::setSoloChecked(bool on) {
+    if (!solo_btn_) return;
+    const QSignalBlocker blocker(solo_btn_);
+    solo_btn_->setChecked(on);
+}
+
+void TrackRowWidget::setMuteChecked(bool on) {
+    if (!mute_btn_) return;
+    const QSignalBlocker blocker(mute_btn_);
+    mute_btn_->setChecked(on);
+}
+
+bool TrackRowWidget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == solo_btn_ && event->type() == QEvent::MouseButtonPress) {
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::LeftButton &&
+            (me->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
+            emit exclusiveSoloRequested(QString::fromStdString(track_id_));
+            return true; // swallow: exclusive solo replaces the normal toggle
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 } // namespace ethdaw

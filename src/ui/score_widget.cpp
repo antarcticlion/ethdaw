@@ -50,10 +50,14 @@ void ScoreWidget::setSelectedNoteIndex(int idx) {
 }
 
 void ScoreWidget::setPlayheadTick(int64_t tick) {
-    if (playhead_tick_ != tick) {
-        playhead_tick_ = std::max<int64_t>(0, tick);
-        update();
-    }
+    tick = std::max<int64_t>(0, tick);
+    if (playhead_tick_ == tick) return;
+    const int old_x = tickToX(playhead_tick_);
+    playhead_tick_ = tick;
+    const int new_x = tickToX(tick);
+    if (old_x == new_x) return; // sub-pixel move: nothing visible changed
+    if (old_x >= 0 && old_x < width()) update(QRect(old_x - 2, 0, 5, height()));
+    if (new_x >= 0 && new_x < width()) update(QRect(new_x - 2, 0, 5, height()));
 }
 
 int ScoreWidget::trebleTopY() const {

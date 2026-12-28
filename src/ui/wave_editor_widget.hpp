@@ -2,6 +2,8 @@
 
 #include "ui/wave_session.hpp"
 
+#include <QPainter>
+#include <QPixmap>
 #include <QWidget>
 #include <cstdint>
 #include <utility>
@@ -33,9 +35,11 @@ public:
     size_t selectionEnd() const { return sel_end_; }
 
     void setPlayheadFrame(int64_t local_frame);
+    void setLoading(bool loading);
 
 signals:
     void selectionChanged(size_t start_frame, size_t end_frame);
+    void firstPaintDone();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -62,6 +66,8 @@ private:
     double samples_per_px_ = 128.0;
     double scroll_frame_ = 0.0;
     int64_t playhead_frame_ = 0;
+    bool loading_ = false;
+    bool loading_painted_ = false;
 
     size_t sel_start_ = 0;
     size_t sel_end_ = 0;
@@ -69,6 +75,9 @@ private:
     size_t drag_anchor_frame_ = 0;
 
     void rebuildPeakPyramid();
+    void renderStaticLayer(QPainter& p) const;
+    QPixmap wave_cache_;
+    bool wave_cache_valid_ = false;
     void clampScroll();
     int frameToX(double frame) const;
     size_t xToFrame(int x) const;

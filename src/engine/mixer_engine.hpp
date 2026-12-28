@@ -33,6 +33,7 @@ struct ExportOptions {
     AudioFileFormat file_format = AudioFileFormat::Auto;
     bool downmix_to_stereo = false;     // If true, bounce ITU-R stereo downmix instead of master bus layout
     DownmixOptions downmix_options;
+    std::string only_track_id;          // If non-empty, render only this track (others muted for the bounce)
     bool normalize_peak = false;        // Optional peak normalization
     float normalize_target_db = -0.3f;
     bool soft_limiter = false;          // Optional tanh soft-clip safety limiter
@@ -159,6 +160,16 @@ private:
     AudioBuffer scratch_synth_;
     AudioBuffer scratch_audio_;
 
+    // Per-block scratch (reused across blocks to avoid allocation in the
+    // real-time path; only touched under mutex_)
+    struct SlotGroupScratch {
+        std::string instrument_id;
+        std::vector<size_t> track_indices;
+        std::vector<ScheduledMidiEvent> events;
+    };
+    std::vector<SlotGroupScratch> slot_scratch_;
+    std::vector<char> contributed_scratch_;
+
     // Live MIDI input queue (drained during real-time processBlock, ignored during offline render)
     struct LiveMidiMsg {
         std::string track_id;
@@ -180,6 +191,8 @@ private:
     std::array<std::atomic<float>, 8> master_peaks_{};
 
     void rebuildMidiTimelineLocked(RuntimeMidiTrack& rmt);
+    // totalLengthSamples() body without locking (caller must hold mutex_)
+    int64_t totalLengthLocked() const;
     // Conductor governing playback timing: the SMF tempo map of the loaded
     // MIDI documents when present, otherwise the project conductor.
     const TempoMap& effectiveConductorLocked() const;

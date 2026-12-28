@@ -21,6 +21,10 @@ public:
 
 signals:
     void audioSaved(const QString& track_id, const QString& audio_path);
+    void playRequested();
+    void playRangeRequested(qint64 startFrame, qint64 endFrame, bool hasSelection);
+    void pauseRequested();
+    void stopRequested();
 
 private slots:
     void onSaveAsset();

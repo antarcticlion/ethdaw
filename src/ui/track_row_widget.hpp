@@ -26,17 +26,23 @@ public:
 
     std::string trackId() const { return track_id_; }
     MeterWidget* meter() const { return meter_; }
+    void setSoloChecked(bool on);
+    void setMuteChecked(bool on);
 
 signals:
     void volumeChanged(const QString& track_id, float db);
     void panChanged(const QString& track_id, float pan_x, float pan_y);
     void muteToggled(const QString& track_id, bool muted);
     void soloToggled(const QString& track_id, bool soloed);
+    void exclusiveSoloRequested(const QString& track_id);
     void midiChannelChanged(const QString& track_id, int channel);
     void instrumentChanged(const QString& track_id, const QString& inst_id);
     void openEditorRequested(const QString& track_id, const QString& editor_kind);
     void openInstrumentRequested(const QString& track_id);
     void removeTrackRequested(const QString& track_id);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     std::string track_id_;

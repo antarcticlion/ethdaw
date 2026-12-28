@@ -8,6 +8,7 @@
 #include "engine/builtin_synth.hpp"
 
 #include <QAction>
+#include <QApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -19,6 +20,8 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QPointer>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -38,7 +41,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     onNewProject();
 
     ui_timer_ = new QTimer(this);
-    ui_timer_->setInterval(33); // ~30 Hz playhead & peak meter refresh
+    ui_timer_->setInterval(50); // 20 Hz playhead & peak meter refresh (enough for meters; halves XWayland repaint load)
     connect(ui_timer_, &QTimer::timeout, this, &MainWindow::onUiTick);
     ui_timer_->start();
 }
@@ -97,6 +100,8 @@ void MainWindow::setupMenus() {
     auto* file_menu = menuBar()->addMenu("&File");
     file_menu->addAction("&New Project", this, &MainWindow::onNewProject, QKeySequence::New);
     file_menu->addAction("&Open .ethdaw...", this, &MainWindow::onOpenProject, QKeySequence::Open);
+    file_menu->addAction("Open &SMF as Project...", this, &MainWindow::onOpenSmfAsProject);
+    file_menu->addAction("&Import SMF Tracks...", this, &MainWindow::onImportSmfTracks);
     file_menu->addAction("&Save", this, &MainWindow::onSaveProject, QKeySequence::Save);
     file_menu->addAction("Save &As...", this, &MainWindow::onSaveProjectAs, QKeySequence::SaveAs);
     file_menu->addSeparator();
@@ -108,6 +113,8 @@ void MainWindow::setupMenus() {
     auto* trk_menu = menuBar()->addMenu("&Track");
     trk_menu->addAction("Add &MIDI Track (1CH + Instrument)...", this, &MainWindow::onAddMidiTrack);
     trk_menu->addAction("Add &Audio Track (WAV / FLAC)...", this, &MainWindow::onAddAudioTrack);
+    trk_menu->addSeparator();
+    trk_menu->addAction("Render MIDI Tracks to Audio (&Freeze)...", this, &MainWindow::onFreezeMidiTracks);
 
     auto* vst_menu = menuBar()->addMenu("V&ST3");
     vst_menu->addAction("&Load VST3 Plugin (.vst3)...", this, &MainWindow::onLoadVst3Plugin);
@@ -146,17 +153,42 @@ void MainWindow::setupTransportBar() {
     tb->addWidget(brand_lbl);
     tb->addSeparator();
 
+    seek_start_btn_ = new QPushButton("先頭", this);
+    seek_start_btn_->setToolTip("曲の先頭へ移動");
+    seek_prev_bar_btn_ = new QPushButton("前の小節", this);
+    seek_prev_bar_btn_->setToolTip("前の小節の先頭へ移動");
     play_btn_ = new QPushButton("Play", this);
     pause_btn_ = new QPushButton("Pause", this);
     stop_btn_ = new QPushButton("Stop", this);
+    seek_next_bar_btn_ = new QPushButton("次の小節", this);
+    seek_next_bar_btn_->setToolTip("次の小節の先頭へ移動");
+    seek_end_btn_ = new QPushButton("曲の最後", this);
+    seek_end_btn_->setToolTip("曲の最後へ移動");
     loop_btn_ = new QPushButton("Loop", this);
     loop_btn_->setCheckable(true);
 
+    tb->addWidget(seek_start_btn_);
+    tb->addWidget(seek_prev_bar_btn_);
     tb->addWidget(play_btn_);
     tb->addWidget(pause_btn_);
     tb->addWidget(stop_btn_);
+    tb->addWidget(seek_next_bar_btn_);
+    tb->addWidget(seek_end_btn_);
     tb->addWidget(loop_btn_);
     tb->addSeparator();
+
+    // Cursor position readout (bar.beat.tick), next to the transport buttons
+    pos_label_ = new QLabel("1.1.000", this);
+    pos_label_->setStyleSheet(
+        "font-family: monospace; font-size: 13px; color: #FFD479; "
+        "background: #1A1E24; border: 1px solid #333A45; border-radius: 3px; padding: 2px 8px;");
+    pos_label_->setMinimumWidth(86);
+    pos_label_->setToolTip("カーソル位置（小節.拍.ティック）");
+    tb->addWidget(pos_label_);
+
+    view_cursor_btn_ = new QPushButton("ビューをカーソルへ", this);
+    view_cursor_btn_->setToolTip("タイムラインビューをカーソル（再生位置）へ移動");
+    tb->addWidget(view_cursor_btn_);
 
     time_label_ = new QLabel("00:00.000  |  0 smp", this);
     time_label_->setStyleSheet("font-family: monospace; font-size: 13px; color: #67E6DC; padding: 0 8px;");
@@ -187,6 +219,11 @@ void MainWindow::setupTransportBar() {
     backend_label_->setStyleSheet("color: #9AA4B2; font-size: 11px;");
     statusBar()->addPermanentWidget(backend_label_);
 
+    connect(seek_start_btn_, &QPushButton::clicked, this, &MainWindow::onSeekStart);
+    connect(seek_prev_bar_btn_, &QPushButton::clicked, this, &MainWindow::onSeekPrevBar);
+    connect(seek_next_bar_btn_, &QPushButton::clicked, this, &MainWindow::onSeekNextBar);
+    connect(seek_end_btn_, &QPushButton::clicked, this, &MainWindow::onSeekEnd);
+    connect(view_cursor_btn_, &QPushButton::clicked, this, &MainWindow::onViewToCursor);
     connect(play_btn_, &QPushButton::clicked, this, &MainWindow::onPlay);
     connect(pause_btn_, &QPushButton::clicked, this, &MainWindow::onPause);
     connect(stop_btn_, &QPushButton::clicked, this, &MainWindow::onStop);
@@ -293,6 +330,21 @@ void MainWindow::setupCentralWorkspace() {
     });
 
     root_lay->addWidget(master_panel);
+
+    // Plugin panel visibility row (between toolbar and track view):
+    // one toggle button per loaded VST3 instrument, filled by rebuildPluginBar().
+    plugin_bar_ = new QWidget(outer_root);
+    plugin_bar_->setFixedHeight(30);
+    plugin_bar_->setStyleSheet("background: #1A1E24; border-bottom: 1px solid #333A45;");
+    plugin_bar_layout_ = new QHBoxLayout(plugin_bar_);
+    plugin_bar_layout_->setContentsMargins(6, 2, 6, 2);
+    plugin_bar_layout_->setSpacing(6);
+    auto* panel_lbl = new QLabel("Panel:", plugin_bar_);
+    panel_lbl->setStyleSheet("color: #8B95A5; font-size: 11px;");
+    plugin_bar_layout_->addWidget(panel_lbl);
+    plugin_bar_layout_->addStretch(1);
+    outer_vlay->addWidget(plugin_bar_);
+
     outer_vlay->addWidget(root, 1);
 
     // ---- Bottom: Virtual Piano Keyboard & Hardware MIDI Input Bar ----
@@ -382,6 +434,129 @@ void MainWindow::onOpenProject() {
     if (!path.isEmpty()) {
         openProjectFile(path);
     }
+}
+
+void MainWindow::onOpenSmfAsProject() {
+    QString path = QFileDialog::getOpenFileName(
+        this, "Open SMF as Project", "",
+        "Standard MIDI File (*.mid *.midi *.MID *.MIDI)");
+    if (!path.isEmpty()) {
+        importSmfIntoProject(path, /*append=*/false);
+    }
+}
+
+void MainWindow::onImportSmfTracks() {
+    QString path = QFileDialog::getOpenFileName(
+        this, "Import SMF Tracks", "",
+        "Standard MIDI File (*.mid *.midi *.MID *.MIDI)");
+    if (!path.isEmpty()) {
+        importSmfIntoProject(path, /*append=*/true);
+    }
+}
+
+bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
+    SmfFile smf;
+    Result r = SmfIO::readFile(smf_path.toStdString(), smf);
+    if (!r) {
+        QMessageBox::critical(this, "SMF Load Failed", QString::fromStdString(r.error));
+        return false;
+    }
+
+    if (!append) {
+        engine_.stop();
+        Project fresh;
+        fresh.name = QFileInfo(smf_path).baseName().toStdString();
+        fresh.sample_rate = 48000;
+        fresh.ppqn = smf.ppqn;
+        fresh.master_bus = {ChannelLayout::Stereo, 2, kMaskStereo, 0.0f};
+        fresh.conductor = SmfIO::extractTempoMap(smf);
+        fresh.conductor.ensureDefaults();
+        project_ = std::move(fresh);
+        current_project_path_.clear();
+    }
+
+    // Instrument slot: reuse the first existing one (append), otherwise
+    // prefer SURFGM/Surface if found in the system VST3 paths so the file
+    // plays back with its intended programs; fall back to the builtin synth.
+    std::string inst_id;
+    if (!project_.instruments.empty()) {
+        inst_id = project_.instruments.front().id;
+    } else {
+        bool made_vst3 = false;
+        for (const auto& pi : Vst3Scanner::scanDefaultPaths(true)) {
+            const std::string lname = [&] {
+                std::string s = pi.name;
+                for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            }();
+            if (lname.find("surfgm") != std::string::npos ||
+                lname.find("surface") != std::string::npos) {
+                InstrumentSlot slot;
+                slot.id = "inst_surfgm";
+                slot.name = pi.name.empty() ? "SURFGM_R1" : pi.name;
+                slot.type = InstrumentType::Vst3;
+                slot.plugin_path = pi.bundle_path;
+                slot.class_id = pi.class_id;
+                slot.state_file = "assets/states/inst_surfgm.vststate";
+                inst_id = slot.id;
+                project_.instruments.push_back(std::move(slot));
+                made_vst3 = true;
+                break;
+            }
+        }
+        if (!made_vst3) {
+            project_.instruments.push_back(
+                {"inst_0", "Warm Poly Saw", InstrumentType::BuiltinSynth, "", "", "", 0});
+            inst_id = "inst_0";
+        }
+    }
+
+    static const char* kChColors[16] = {
+        "#4A90E2", "#E67E22", "#2ECC71", "#9B59B6", "#E74C3C", "#1ABC9C",
+        "#F39C12", "#3498DB", "#E91E63", "#00BCD4", "#8BC34A", "#FF9800",
+        "#795548", "#607D8B", "#FF5722", "#3F51B5",
+    };
+    const std::string abs_path = QFileInfo(smf_path).absoluteFilePath().toStdString();
+    int added = 0;
+    for (uint8_t ch = 1; ch <= 16; ++ch) {
+        MidiDocument doc = SmfIO::extractChannel(smf, ch);
+        if (doc.events.empty()) continue;
+        Track t;
+        t.kind = TrackKind::Midi;
+        // Unique id (appending a second interface's file reuses CH numbers)
+        std::string base = "trk_ch" + std::to_string(ch / 10) + std::to_string(ch % 10);
+        std::string tid = base;
+        for (int suffix = 2; project_.findTrack(tid) != nullptr; ++suffix) {
+            tid = base + "_" + std::to_string(suffix);
+        }
+        t.id = tid;
+        t.name = !doc.track_name.empty()
+                     ? doc.track_name
+                     : ("CH" + std::string(ch < 10 ? "0" : "") + std::to_string(ch));
+        t.color_hex = kChColors[(ch - 1) % 16];
+        t.midi_file = abs_path;
+        t.midi_channel = ch;
+        t.instrument_id = inst_id;
+        project_.tracks.push_back(std::move(t));
+        ++added;
+    }
+    if (added == 0) {
+        QMessageBox::warning(this, "SMF Import", "No MIDI channel data found in the selected file.");
+        return false;
+    }
+    if (append && project_.conductor.tempos.empty()) {
+        project_.conductor = SmfIO::extractTempoMap(smf);
+        project_.conductor.ensureDefaults();
+    }
+    if (project_.tracks.size() == static_cast<size_t>(added)) {
+        project_.ppqn = smf.ppqn;
+    }
+
+    reloadEngineAndUi();
+    statusBar()->showMessage(
+        QString("Imported %1 SMF track(s) from %2").arg(added).arg(QFileInfo(smf_path).fileName()),
+        5000);
+    return true;
 }
 
 void MainWindow::onSaveProject() {
@@ -574,6 +749,104 @@ void MainWindow::onAddMidiTrack() {
     reloadEngineAndUi();
 }
 
+void MainWindow::onFreezeMidiTracks() {
+    // Snapshot MIDI tracks first (project_ changes during the loop)
+    std::vector<std::pair<std::string, std::string>> targets; // (id, name)
+    for (const auto& t : project_.tracks) {
+        if (t.kind == TrackKind::Midi) targets.emplace_back(t.id, t.name);
+    }
+    if (targets.empty()) {
+        QMessageBox::information(this, "Freeze", "No MIDI tracks to render.");
+        return;
+    }
+    const auto reply = QMessageBox::question(
+        this, "Render MIDI Tracks to Audio (Freeze)",
+        QString("Render each of the %1 MIDI track(s) to a WAV audio track, "
+                "then mute the original MIDI tracks?\n"
+                "Heavy plugins render one track at a time (offline), so this "
+                "can lighten playback load afterwards.")
+            .arg(targets.size()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (reply != QMessageBox::Yes) return;
+
+    const QDir project_dir = current_project_path_.empty()
+                                 ? QDir::current()
+                                 : QFileInfo(QString::fromStdString(current_project_path_)).absolutePath();
+    const QDir frozen_dir(project_dir.filePath("assets/audio/frozen"));
+    QDir().mkpath(frozen_dir.absolutePath());
+
+    engine_.stop();
+    int done = 0;
+    int idx = 0;
+    for (const auto& [tid, tname] : targets) {
+        ++idx;
+        statusBar()->showMessage(
+            QString("Freezing track %1/%2: %3 ...").arg(idx).arg(targets.size())
+                                                     .arg(QString::fromStdString(tname)),
+            0);
+        QApplication::processEvents();
+
+        ExportOptions opt;
+        opt.only_track_id = tid;
+        opt.tail_seconds = 1.0;
+        opt.block_size = 512;
+        opt.file_format = AudioFileFormat::WavFloat32;
+        AudioBuffer buf;
+        Result rr = engine_.renderOffline(buf, opt);
+        if (!rr) {
+            QMessageBox::warning(this, "Freeze",
+                                 QString("Failed to render track %1:\n%2")
+                                     .arg(QString::fromStdString(tname))
+                                     .arg(QString::fromStdString(rr.error)));
+            continue;
+        }
+        // File name: sanitized track id + index to stay unique on re-freeze
+        const QString file_name = QString("frozen_%1.wav").arg(QString::fromStdString(tid));
+        const QString abs_path = frozen_dir.filePath(file_name);
+        Result wr = AudioIO::writeFile(abs_path.toStdString(), buf, AudioFileFormat::WavFloat32);
+        if (!wr) {
+            QMessageBox::warning(this, "Freeze",
+                                 QString("Failed to write %1:\n%2").arg(abs_path)
+                                     .arg(QString::fromStdString(wr.error)));
+            continue;
+        }
+
+        Track* orig = project_.findTrack(tid);
+        Track at;
+        at.kind = TrackKind::Audio;
+        {
+            std::string base = "trk_frz_" + tid;
+            std::string aid = base;
+            for (int suffix = 2; project_.findTrack(aid) != nullptr; ++suffix) {
+                aid = base + "_" + std::to_string(suffix);
+            }
+            at.id = aid;
+        }
+        at.name = tname + " (frozen)";
+        at.color_hex = orig ? orig->color_hex : "#4A90E2";
+        at.audio_file = current_project_path_.empty()
+                            ? abs_path.toStdString()
+                            : project_dir.relativeFilePath(abs_path).toStdString();
+        at.channels = static_cast<uint32_t>(buf.numChannels());
+        at.channel_layout = buf.layout;
+        at.channel_mask = buf.channel_mask;
+        at.start_sample = 0;
+        at.trim_end_sample = -1;
+        if (orig) orig->mute = true; // before push_back may reallocate tracks
+        project_.tracks.push_back(at);
+
+        engine_.setTrackMute(tid, true);
+        ++done;
+    }
+
+    reloadEngineAndUi();
+    QMessageBox::information(
+        this, "Freeze Complete",
+        QString("Rendered %1 track(s) to audio under assets/audio/frozen/. "
+                "Original MIDI tracks are muted (unmute to edit again).")
+            .arg(done));
+}
+
 void MainWindow::onAddAudioTrack() {
     QString wav_path = QFileDialog::getOpenFileName(this, "Select Audio File (WAV / FLAC)", "", "Audio (*.wav *.flac)");
     if (wav_path.isEmpty()) return;
@@ -676,18 +949,20 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
     }
 
     WaveEditSession* session = nullptr;
+    bool deferred_load = false;
     auto sit = wave_sessions_.find(sid);
     if (sit != wave_sessions_.end() && sit->second) {
         session = sit->second;
     } else {
+        // Show the window first (with "Loading..."), then load the buffer in
+        // the next event-loop turn: the copy and peak-pyramid rebuild stall.
         AudioBuffer buf;
-        if (!engine_.getAudioBuffer(sid, buf)) {
-            buf.allocate(trk->channels > 0 ? trk->channels : 2, 0, project_.sample_rate,
-                         trk->channel_layout, trk->channel_mask);
-        }
+        buf.allocate(trk->channels > 0 ? trk->channels : 2, 0, project_.sample_rate,
+                     trk->channel_layout, trk->channel_mask);
         std::string resolved_audio = project_.resolveAssetPath(trk->audio_file);
         session = new WaveEditSession(sid, trk->name, buf, resolved_audio, this);
         wave_sessions_[sid] = session;
+        deferred_load = true;
 
         // Live sync from Wave Editor -> MixerEngine & Timeline!
         connect(session, &WaveEditSession::bufferChanged, this, [this, sid, session]() {
@@ -707,6 +982,52 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
     connect(win, &QObject::destroyed, this, [this, sid]() {
         wave_editors_.erase(sid);
     });
+    connect(win, &WaveEditorWindow::playRequested, this, &MainWindow::onPlay);
+    connect(win, &WaveEditorWindow::pauseRequested, this, &MainWindow::onPause);
+    connect(win, &WaveEditorWindow::playRangeRequested, this,
+            [this, sid](qint64 s, qint64 e, bool has_sel) {
+                if (has_sel && e > s) {
+                    int64_t base = 0;
+                    if (Track* t = project_.findTrack(sid)) base = t->start_sample;
+                    seekToSample(base + static_cast<int64_t>(s));
+                    engine_.setLoop(true, base + static_cast<int64_t>(s),
+                                    base + static_cast<int64_t>(e));
+                    selection_loop_active_ = true;
+                    if (loop_btn_) loop_btn_->setChecked(true);
+                }
+                onPlay();
+            });
+    connect(win, &WaveEditorWindow::stopRequested, this, [this]() {
+        if (selection_loop_active_) {
+            engine_.setLoop(false, 0, 0);
+            selection_loop_active_ = false;
+            if (loop_btn_) loop_btn_->setChecked(false);
+        }
+        onStop();
+    });
+
+    if (deferred_load) {
+        win->waveWidget()->setLoading(true);
+        QPointer<WaveEditorWindow> guard = win;
+        // Start loading only after "Loading..." has actually been painted,
+        // otherwise a 0ms timer can win the race against the first paint.
+        connect(win->waveWidget(), &WaveEditorWidget::firstPaintDone, this,
+                [this, sid, session, guard]() {
+                    if (!guard) return;
+                    AudioBuffer buf;
+                    if (!engine_.getAudioBuffer(sid, buf)) {
+                        if (Track* t = project_.findTrack(sid)) {
+                            buf.allocate(t->channels > 0 ? t->channels : 2, 0, project_.sample_rate,
+                                         t->channel_layout, t->channel_mask);
+                        }
+                    }
+                    session->setInitialBuffer(std::move(buf));
+                    if (guard) {
+                        guard->waveWidget()->zoomFit();
+                        guard->waveWidget()->setLoading(false);
+                    }
+                });
+    }
 
     win->show();
     return win;
@@ -808,6 +1129,7 @@ Vst3EditorWindow* MainWindow::openVst3NativeEditor(const QString& track_id) {
         eit->second->show();
         eit->second->raise();
         eit->second->activateWindow();
+        rebuildPluginBar();
         return eit->second;
     }
 
@@ -833,8 +1155,10 @@ Vst3EditorWindow* MainWindow::openVst3NativeEditor(const QString& track_id) {
     });
     connect(win, &QObject::destroyed, this, [this, iid]() {
         vst3_editors_.erase(iid);
+        rebuildPluginBar();
     });
     win->show();
+    rebuildPluginBar();
     return win;
 }
 
@@ -905,7 +1229,75 @@ void MainWindow::reloadEngineAndUi() {
         virtual_keyboard_->setMidiTracks(project_.tracks, engine_.liveMonitorTrack());
     }
     timeline_->setEngine(&engine_);
+    rebuildPluginBar();
     updateWindowTitle();
+}
+
+void MainWindow::rebuildPluginBar() {
+    if (!plugin_bar_layout_) return;
+    // Clear the whole row and rebuild (label included) to avoid stale
+    // buttons from previous rebuilds lingering in the layout.
+    plugin_toggle_btns_.clear();
+    while (QLayoutItem* item = plugin_bar_layout_->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            // Deferred deletion: rebuildPluginBar() can run inside the
+            // clicked button's own toggled() emission (opening an editor
+            // rebuilds the bar), and destroying the sender mid-emission
+            // crashes. Hide now so no stale button is visible meanwhile.
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+    auto* panel_lbl = new QLabel("Panel:", plugin_bar_);
+    panel_lbl->setStyleSheet("color: #8B95A5; font-size: 11px;");
+    plugin_bar_layout_->addWidget(panel_lbl);
+    for (const auto& slot : project_.instruments) {
+        if (!engine_.isInstrumentVst3(slot.id)) continue;
+        QString label = QString::fromStdString(engine_.instrumentDisplayName(slot.id));
+        if (label.isEmpty()) label = QString::fromStdString(slot.name);
+        if (label.isEmpty()) label = QString::fromStdString(slot.id);
+        auto* btn = new QPushButton(label, plugin_bar_);
+        btn->setCheckable(true);
+        btn->setToolTip(QString("Panel: %1").arg(label));
+        btn->setStyleSheet(
+            "QPushButton { background: #2A3038; color: #9AA4B2; border: 1px solid #3A424E; border-radius: 3px; padding: 2px 10px; font-size: 11px; }"
+            "QPushButton:checked { background: #2E86DE; color: white; border-color: #2E86DE; }");
+        auto eit = vst3_editors_.find(slot.id);
+        const bool shown = eit != vst3_editors_.end() && eit->second && eit->second->isVisible();
+        btn->setChecked(shown);
+        const std::string iid = slot.id;
+        connect(btn, &QPushButton::toggled, this, [this, iid](bool on) {
+            onPluginPanelToggled(iid, on);
+        });
+        plugin_bar_layout_->addWidget(btn);
+        plugin_toggle_btns_[iid] = btn;
+    }
+    plugin_bar_layout_->addStretch(1);
+}
+
+void MainWindow::onPluginPanelToggled(const std::string& inst_id, bool on) {
+    auto eit = vst3_editors_.find(inst_id);
+    if (on) {
+        if (eit != vst3_editors_.end() && eit->second) {
+            eit->second->show();
+            eit->second->raise();
+            eit->second->activateWindow();
+            return;
+        }
+        // Open via the first MIDI track routed to this instrument slot
+        for (const auto& trk : project_.tracks) {
+            if (trk.kind == TrackKind::Midi && trk.instrument_id == inst_id) {
+                openInstrumentEditor(QString::fromStdString(trk.id));
+                return;
+            }
+        }
+        // No track uses this slot: uncheck (nothing to show)
+        auto bit = plugin_toggle_btns_.find(inst_id);
+        if (bit != plugin_toggle_btns_.end() && bit->second) bit->second->setChecked(false);
+    } else {
+        if (eit != vst3_editors_.end() && eit->second) eit->second->hide();
+    }
 }
 
 void MainWindow::rebuildTrackListUi() {
@@ -935,6 +1327,38 @@ void MainWindow::rebuildTrackListUi() {
         connect(row, &TrackRowWidget::soloToggled, this, [this](const QString& id, bool s) {
             if (Track* t = project_.findTrack(id.toStdString())) t->solo = s;
             engine_.setTrackSolo(id.toStdString(), s);
+        });
+        connect(row, &TrackRowWidget::exclusiveSoloRequested, this, [this](const QString& id) {
+            const std::string tid = id.toStdString();
+            // Already the only soloed track -> clear all solos; otherwise
+            // make this the only soloed (and unmuted) track.
+            bool only_this = true;
+            for (const auto& t : project_.tracks) {
+                if (t.solo && t.id != tid) only_this = false;
+            }
+            Track* self = project_.findTrack(tid);
+            if (only_this && self && self->solo) {
+                for (auto& t : project_.tracks) {
+                    t.solo = false;
+                    engine_.setTrackSolo(t.id, false);
+                }
+            } else {
+                for (auto& t : project_.tracks) {
+                    const bool on = (t.id == tid);
+                    t.solo = on;
+                    engine_.setTrackSolo(t.id, on);
+                    if (on && t.mute) {
+                        t.mute = false;
+                        engine_.setTrackMute(t.id, false);
+                    }
+                }
+            }
+            for (TrackRowWidget* r : track_rows_) {
+                const Track* t = project_.findTrack(r->trackId());
+                if (!t) continue;
+                r->setSoloChecked(t->solo);
+                r->setMuteChecked(t->mute);
+            }
         });
         connect(row, &TrackRowWidget::midiChannelChanged, this, [this](const QString& id, int ch) {
             if (Track* t = project_.findTrack(id.toStdString())) {
@@ -1009,6 +1433,89 @@ void MainWindow::onStop() {
 void MainWindow::onLoopToggled(bool on) {
     int64_t end_smp = std::max<int64_t>(project_.sample_rate, engine_.totalLengthSamples());
     engine_.setLoop(on, 0, end_smp);
+    selection_loop_active_ = false;
+}
+
+void MainWindow::seekToSample(int64_t sample) {
+    engine_.seekSample(std::max<int64_t>(0, sample));
+    // Scroll the timeline so the new playhead position is in view (the
+    // follow-scroll in onUiTick only runs while playing).
+    scrollTimelineToSample(sample);
+}
+
+void MainWindow::scrollTimelineToSample(int64_t sample) {
+    if (timeline_scroll_ && timeline_ && project_.sample_rate > 0) {
+        const double sec = static_cast<double>(std::max<int64_t>(0, sample)) /
+                           static_cast<double>(project_.sample_rate);
+        const int x = static_cast<int>(std::round(sec * timeline_->pixelsPerSecond()));
+        if (QScrollBar* hbar = timeline_scroll_->horizontalScrollBar()) {
+            const int view_w = timeline_scroll_->viewport()->width();
+            const int target = x - view_w * 15 / 100;
+            hbar->setValue(std::clamp(target, hbar->minimum(), hbar->maximum()));
+        }
+    }
+}
+
+void MainWindow::onViewToCursor() {
+    scrollTimelineToSample(engine_.playheadSample());
+}
+
+void MainWindow::onSeekStart() {
+    seekToSample(0);
+}
+
+namespace {
+// Bar-boundary tick before (next=false) or after (next=true) `tick`.
+// Prev from exactly a bar line goes to the previous bar; mid-bar goes to
+// the current bar's start. Next always goes to the following bar line.
+int64_t barBoundaryTick(const TempoMap& m, int64_t tick, bool next) {
+    const int64_t ppqn = std::max<int64_t>(1, m.ppqn);
+    static const TimeSignatureEvent kDefault{0, 4, 4, 24, 8};
+    const auto& sigs = m.time_signatures.empty()
+                           ? std::vector<TimeSignatureEvent>{kDefault}
+                           : m.time_signatures;
+    int64_t result = 0;
+    for (size_t si = 0; si < sigs.size(); ++si) {
+        const int64_t seg_start = sigs[si].tick;
+        const int64_t seg_end = (si + 1 < sigs.size()) ? sigs[si + 1].tick : INT64_MAX / 4;
+        const int64_t den = std::max<int64_t>(1, sigs[si].denominator);
+        const int64_t bar_len = std::max<int64_t>(1, ppqn * 4 / den) *
+                                std::max<int64_t>(1, sigs[si].numerator);
+        for (int64_t bt = seg_start; bt < seg_end; bt += bar_len) {
+            if (next) {
+                if (bt > tick) return bt;
+            } else {
+                if (bt < tick) result = bt;
+                else break;
+            }
+        }
+    }
+    return result;
+}
+} // namespace
+
+void MainWindow::onSeekPrevBar() {
+    if (project_.sample_rate == 0) return;
+    const TempoMap cond = engine_.effectiveConductor();
+    const double sec = static_cast<double>(engine_.playheadSample()) /
+                       static_cast<double>(project_.sample_rate);
+    const int64_t tick = cond.secondsToTick(sec);
+    seekToSample(cond.tickToSample(barBoundaryTick(cond, tick, false),
+                                   project_.sample_rate));
+}
+
+void MainWindow::onSeekNextBar() {
+    if (project_.sample_rate == 0) return;
+    const TempoMap cond = engine_.effectiveConductor();
+    const double sec = static_cast<double>(engine_.playheadSample()) /
+                       static_cast<double>(project_.sample_rate);
+    const int64_t tick = cond.secondsToTick(sec);
+    seekToSample(cond.tickToSample(barBoundaryTick(cond, tick, true),
+                                   project_.sample_rate));
+}
+
+void MainWindow::onSeekEnd() {
+    seekToSample(engine_.totalLengthSamples());
 }
 
 void MainWindow::onUiTick() {
@@ -1016,7 +1523,11 @@ void MainWindow::onUiTick() {
     // to the device, which become audible outputLatencyFrames later. Showing
     // the compensated position keeps cursor and actual sound in sync.
     const int64_t pos = engine_.playheadSample();
-    const int64_t latency = static_cast<int64_t>(audio_out_.outputLatencyFrames());
+    // Latency compensation only while playing: when stopped, the reported
+    // latency fluctuates and would make the parked cursor shake in place.
+    const int64_t latency = engine_.isPlaying()
+                                ? static_cast<int64_t>(audio_out_.outputLatencyFrames())
+                                : 0;
     const int64_t disp_pos = std::max<int64_t>(0, pos - latency);
     timeline_->setPlayheadSample(disp_pos);
 
@@ -1060,10 +1571,51 @@ void MainWindow::onUiTick() {
 
     int mins = static_cast<int>(sec) / 60;
     double rem = sec - mins * 60.0;
-    time_label_->setText(QString("%1:%2  |  %3 smp")
-                             .arg(mins, 2, 10, QChar('0'))
-                             .arg(rem, 6, 'f', 3, QChar('0'))
-                             .arg(disp_pos));
+    {
+        QString t = QString("%1:%2  |  %3 smp")
+                        .arg(mins, 2, 10, QChar('0'))
+                        .arg(rem, 6, 'f', 3, QChar('0'))
+                        .arg(disp_pos);
+        if (t != last_time_text_) {
+            last_time_text_ = t;
+            time_label_->setText(t);
+        }
+    }
+
+    // Cursor position readout: bar.beat.tick (from the display tick)
+    {
+        const TempoMap cond = engine_.effectiveConductor();
+        std::vector<TimeSignatureEvent> sigs = cond.time_signatures;
+        if (sigs.empty() || sigs.front().tick > 0)
+            sigs.insert(sigs.begin(), TimeSignatureEvent{0, 4, 4, 24, 8});
+        int64_t bar_num = 1;
+        int64_t bar_start = 0;
+        int64_t beat = 1;
+        int64_t tick_in_beat = 0;
+        bool found = false;
+        for (size_t i = 0; i < sigs.size() && !found; ++i) {
+            const int64_t seg_end = (i + 1 < sigs.size()) ? sigs[i + 1].tick : INT64_MAX;
+            const int64_t beat_len =
+                std::max<int64_t>(1, static_cast<int64_t>(cond.ppqn) * 4 / std::max<uint8_t>(sigs[i].denominator, 1));
+            const int64_t bar_len = beat_len * std::max<uint8_t>(sigs[i].numerator, 1);
+            while (bar_start + bar_len <= cur_tick && bar_start + bar_len <= seg_end) {
+                bar_start += bar_len;
+                ++bar_num;
+            }
+            if (cur_tick < seg_end) {
+                const int64_t in_bar = cur_tick - bar_start;
+                beat = in_bar / beat_len + 1;
+                tick_in_beat = in_bar % beat_len;
+                found = true;
+            }
+        }
+        if (!found) { beat = 1; tick_in_beat = 0; }
+        const QString p = QString("%1.%2.%3")
+                              .arg(bar_num)
+                              .arg(beat)
+                              .arg(tick_in_beat, 3, 10, QChar('0'));
+        if (p != pos_label_->text()) pos_label_->setText(p);
+    }
 
     for (size_t i = 0; i < track_rows_.size(); ++i) {
         float pk = engine_.getTrackPeak(i);

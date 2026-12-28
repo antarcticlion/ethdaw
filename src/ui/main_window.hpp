@@ -51,12 +51,16 @@ public:
 private slots:
     void onNewProject();
     void onOpenProject();
+    void onOpenSmfAsProject();
+    void onImportSmfTracks();
+    bool importSmfIntoProject(const QString& smf_path, bool append);
     void onSaveProject();
     void onSaveProjectAs();
     void onCreateDemoDialog();
     void onExportAudio();
 
     void onAddMidiTrack();
+    void onFreezeMidiTracks();
     void onAddAudioTrack();
     void onLoadVst3Plugin();
     void onScanVst3Directory();
@@ -68,6 +72,13 @@ private slots:
     void onPause();
     void onStop();
     void onLoopToggled(bool on);
+    void onSeekStart();
+    void onSeekPrevBar();
+    void onSeekNextBar();
+    void onSeekEnd();
+    void onViewToCursor();
+    void seekToSample(int64_t sample);
+    void scrollTimelineToSample(int64_t sample);
     void onUiTick();
 
 private:
@@ -78,11 +89,18 @@ private:
     MidiInputManager midi_in_;
 
     // Transport widgets
+    QPushButton* seek_start_btn_ = nullptr;
+    QPushButton* seek_prev_bar_btn_ = nullptr;
+    QPushButton* seek_next_bar_btn_ = nullptr;
+    QPushButton* seek_end_btn_ = nullptr;
     QPushButton* play_btn_ = nullptr;
     QPushButton* pause_btn_ = nullptr;
     QPushButton* stop_btn_ = nullptr;
     QPushButton* loop_btn_ = nullptr;
+    bool selection_loop_active_ = false;
     QLabel* time_label_ = nullptr;
+    QLabel* pos_label_ = nullptr;
+    QPushButton* view_cursor_btn_ = nullptr;
     QLabel* backend_label_ = nullptr;
     QComboBox* master_layout_combo_ = nullptr;
 
@@ -110,12 +128,21 @@ private:
     // Open Native VST3 GUI Windows (1 per InstrumentSlot)
     std::unordered_map<std::string, Vst3EditorWindow*> vst3_editors_;
 
+    // Plugin panel visibility bar (between toolbar and track view):
+    // one checkable button per loaded VST3 instrument slot.
+    QWidget* plugin_bar_ = nullptr;
+    QHBoxLayout* plugin_bar_layout_ = nullptr;
+    std::unordered_map<std::string, QPushButton*> plugin_toggle_btns_;
+    void rebuildPluginBar();
+    void onPluginPanelToggled(const std::string& inst_id, bool on);
+
     // Bottom Virtual Keyboard & Hardware MIDI Input dock bar
     VirtualKeyboardWidget* virtual_keyboard_ = nullptr;
     QAction* toggle_kbd_act_ = nullptr;
 
     QTimer* ui_timer_ = nullptr;
     int ui_tick_count_ = 0;
+    QString last_time_text_;
 
     void setupMenus();
     void setupTransportBar();

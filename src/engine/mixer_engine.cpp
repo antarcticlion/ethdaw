@@ -458,6 +458,10 @@ void MixerEngine::setLoop(bool enabled, int64_t start_sample, int64_t end_sample
 
 int64_t MixerEngine::totalLengthSamples() const {
     std::lock_guard<std::mutex> lock(mutex_);
+    return totalLengthLocked();
+}
+
+int64_t MixerEngine::totalLengthLocked() const {
     int64_t max_len = 0;
     for (const auto& trk : project_.tracks) {
         if (trk.kind == TrackKind::Midi) {
@@ -589,20 +593,35 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         return true;
     };
 
-    struct SlotGroup {
-        std::vector<size_t> track_indices;
-        std::vector<ScheduledMidiEvent> events;
+    // Reused scratch groups (capacity retained across blocks; no per-block
+    // map/vector allocation in the real-time path)
+    auto& slot_groups = slot_scratch_;
+    for (auto& g : slot_groups) {
+        g.events.clear();
+        g.track_indices.clear();
+    }
+    size_t group_used = 0;
+    auto findGroup = [&slot_groups, &group_used](const std::string& inst_id) -> SlotGroupScratch& {
+        for (size_t gi = 0; gi < group_used; ++gi) {
+            if (slot_groups[gi].instrument_id == inst_id) return slot_groups[gi];
+        }
+        if (group_used == slot_groups.size()) {
+            slot_groups.push_back(SlotGroupScratch{inst_id, {}, {}});
+        } else {
+            slot_groups[group_used].instrument_id = inst_id;
+        }
+        return slot_groups[group_used++];
     };
-    std::map<std::string, SlotGroup> slot_groups;
 
     // Tracks that actually contributed audible events this block (for meters:
     // tracks sharing one instrument slot must each light up on their own notes)
-    std::vector<char> contributed(project_.tracks.size(), 0);
+    auto& contributed = contributed_scratch_;
+    contributed.assign(project_.tracks.size(), 0);
 
     for (size_t i = 0; i < project_.tracks.size(); ++i) {
         const Track& trk = project_.tracks[i];
         if (trk.kind != TrackKind::Midi) continue;
-        auto& group = slot_groups[trk.instrument_id];
+        auto& group = findGroup(trk.instrument_id);
         group.track_indices.push_back(i);
 
         bool audible = isTrackAudible(trk);
@@ -615,7 +634,11 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
                                                return te.sample < val;
                                            });
                 for (auto it = lb; it != timeline.end() && it->sample < block_end; ++it) {
-                    if (!audible && it->event.kind == MidiEventKind::NoteOn && it->event.data2 > 0) {
+                    // Muted/soloed-out tracks contribute nothing at all:
+                    // forwarding their CCs would let them drive shared
+                    // plugin state (e.g. a muted track's CC7=0 silencing a
+                    // single-timbral plugin's master volume).
+                    if (!audible) {
                         continue;
                     }
                     ScheduledMidiEvent se;
@@ -636,7 +659,7 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         for (const auto& lm : live_midi_queue_) {
             const Track* trk = project_.findTrack(lm.track_id);
             if (!trk || trk->kind != TrackKind::Midi) continue;
-            auto& group = slot_groups[trk->instrument_id];
+            auto& group = findGroup(trk->instrument_id);
             ScheduledMidiEvent se;
             se.sample_offset = 0;
             se.event = lm.event;
@@ -649,12 +672,11 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
     }
 
     // 1. Render MIDI InstrumentSlots (BuiltinSynth & VST3) and mix into master bus
-    for (auto& kv : slot_groups) {
-        auto iit = instruments_.find(kv.first);
+    for (size_t gi = 0; gi < group_used; ++gi) {
+        auto& group = slot_groups[gi];
+        auto iit = instruments_.find(group.instrument_id);
         if (iit == instruments_.end() || !iit->second) continue;
         IInstrument* inst = iit->second.get();
-
-        auto& group = kv.second;
         std::stable_sort(group.events.begin(), group.events.end(),
                          [](const ScheduledMidiEvent& a, const ScheduledMidiEvent& b) {
                              return a.sample_offset < b.sample_offset;
@@ -792,12 +814,25 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
     // 4. Advance playhead (only when transport is playing; live stopped audition leaves playhead fixed)
     if (transport_playing) {
         int64_t next_pos = block_end;
-        if (!force_active && loop_enabled_.load(std::memory_order_acquire)) {
+        const bool loop_on = !force_active && loop_enabled_.load(std::memory_order_acquire);
+        if (loop_on) {
             int64_t le = loop_end_.load(std::memory_order_acquire);
             int64_t ls = loop_start_.load(std::memory_order_acquire);
             if (le > ls && next_pos >= le) {
                 next_pos = ls;
                 allNotesOffLocked();
+            }
+        } else if (!force_active) {
+            // Auto-stop: halt transport 2 s past the end of the content so
+            // synth release/reverb tails ring out, then return to zero
+            // (stop-button equivalent: playhead back at the song start).
+            const int64_t content_end = totalLengthLocked();
+            if (content_end > 0 && project_.sample_rate > 0) {
+                const int64_t stop_at = content_end + 2 * static_cast<int64_t>(project_.sample_rate);
+                if (next_pos >= stop_at) {
+                    next_pos = 0;
+                    playing_.store(false, std::memory_order_release);
+                }
             }
         }
         playhead_sample_.store(next_pos, std::memory_order_release);
@@ -822,6 +857,24 @@ Result MixerEngine::renderOffline(AudioBuffer& out_buffer, const ExportOptions& 
 
     int64_t saved_pos = playhead_sample_.load(std::memory_order_acquire);
     bool saved_playing = playing_.load(std::memory_order_acquire);
+
+    // Single-track bounce: mute everything except the target track for the
+    // duration of the render (restored below). Muted tracks contribute no
+    // events at all (see processBlockLocked), so heavy plugins on other
+    // tracks cost nothing here.
+    std::vector<char> saved_mute;
+    std::vector<char> saved_solo;
+    const bool use_only = !opt.only_track_id.empty();
+    if (use_only) {
+        saved_mute.reserve(project_.tracks.size());
+        saved_solo.reserve(project_.tracks.size());
+        for (auto& t : project_.tracks) {
+            saved_mute.push_back(t.mute ? 1 : 0);
+            saved_solo.push_back(t.solo ? 1 : 0);
+            t.mute = (t.id != opt.only_track_id);
+            t.solo = false;
+        }
+    }
 
     setAllInstrumentsOfflineLocked(true);
     resetAllInstrumentsLocked();
@@ -857,6 +910,12 @@ Result MixerEngine::renderOffline(AudioBuffer& out_buffer, const ExportOptions& 
     resetAllInstrumentsLocked();
     playhead_sample_.store(saved_pos, std::memory_order_release);
     playing_.store(saved_playing, std::memory_order_release);
+    if (use_only) {
+        for (size_t i = 0; i < project_.tracks.size() && i < saved_mute.size(); ++i) {
+            project_.tracks[i].mute = saved_mute[i] != 0;
+            project_.tracks[i].solo = saved_solo[i] != 0;
+        }
+    }
 
     if (opt.downmix_to_stereo && m_ch != 2) {
         out_buffer = Downmixer::downmixBufferToStereo(full_master, opt.downmix_options);

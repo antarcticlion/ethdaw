@@ -1,6 +1,12 @@
 #include "engine/audio_output.hpp"
 #include "core/app_info.hpp"
 
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -191,12 +197,15 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
 
                 PaBufferAttr ba{};
                 uint32_t bytes_per_period = config_.period_frames * config_.device_channels * sizeof(float);
-                // Modest server buffer (2048 frames ~43 ms @48k); the worker
+                // Server buffer ~340 ms @48k: measured block render spikes
+                // (p99 > one 512-frame period in dense sections) drained the
+                // old 43 ms buffer and caused audible dropouts. The worker
                 // additionally paces pulls by wall clock (below) so audio can
-                // never pile up seconds-deep in downstream sink queues.
+                // never pile up seconds-deep in downstream sink queues, and
+                // pa_simple_write blocks once this buffer is full.
                 // Remaining lag is compensated in the UI via
                 // pa_simple_get_latency (see outputLatencyFrames()).
-                uint32_t tlength_frames = std::max<uint32_t>(config_.period_frames * 4u, 2048u);
+                uint32_t tlength_frames = std::max<uint32_t>(config_.period_frames * 32u, 16384u);
                 ba.maxlength = 0xFFFFFFFFu;
                 ba.tlength   = tlength_frames * config_.device_channels * sizeof(float);
                 ba.prebuf    = 0xFFFFFFFFu;
@@ -212,6 +221,10 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
                     running_.store(true, std::memory_order_release);
                     active_backend_name_ = "PulseAudio (dlopen)";
                     impl_->worker = std::thread([this, p_write, p_free, p_latency]() {
+                        // Best effort: raise this worker's priority so a busy
+                        // GUI/XWayland main thread cannot delay block pulls.
+                        // (May be denied without privileges; harmless then.)
+                        setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), -10);
                         std::vector<float> inter(config_.period_frames * config_.device_channels, 0.0f);
                         int err = 0;
                         uint64_t block_no = 0;

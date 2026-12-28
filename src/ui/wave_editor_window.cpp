@@ -21,6 +21,24 @@ WaveEditorWindow::WaveEditorWindow(WaveEditSession* session, QWidget* parent)
         "QPushButton:hover, QToolButton:hover { background: #434B58; }"
     );
 
+    auto* play_btn = new QPushButton("Play", this);
+    auto* pause_btn = new QPushButton("Pause", this);
+    auto* stop_btn = new QPushButton("Stop", this);
+    tb->addWidget(play_btn);
+    tb->addWidget(pause_btn);
+    tb->addWidget(stop_btn);
+    tb->addSeparator();
+    connect(play_btn, &QPushButton::clicked, this, [this]() {
+        if (wave_widget_ && wave_widget_->hasSelection()) {
+            emit playRangeRequested(static_cast<qint64>(wave_widget_->selectionStart()),
+                                    static_cast<qint64>(wave_widget_->selectionEnd()), true);
+        } else {
+            emit playRequested();
+        }
+    });
+    connect(pause_btn, &QPushButton::clicked, this, &WaveEditorWindow::pauseRequested);
+    connect(stop_btn, &QPushButton::clicked, this, &WaveEditorWindow::stopRequested);
+
     undo_act_ = session_->undoStack()->createUndoAction(this, "Undo");
     undo_act_->setShortcut(QKeySequence::Undo);
     redo_act_ = session_->undoStack()->createRedoAction(this, "Redo");

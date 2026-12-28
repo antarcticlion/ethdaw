@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QLabel>
 #include <QLineEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -29,7 +30,9 @@ private:
     QCheckBox* normalize_chk_ = nullptr;
     QCheckBox* limiter_chk_ = nullptr;
     QDoubleSpinBox* tail_spin_ = nullptr;
+    QComboBox* track_combo_ = nullptr;
     QProgressBar* progress_ = nullptr;
+    QLabel* status_label_ = nullptr;
     QPushButton* export_btn_ = nullptr;
 };
 
