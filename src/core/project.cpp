@@ -28,6 +28,39 @@ TrackKind trackKindFromString(const std::string& s) {
     return (s == "audio") ? TrackKind::Audio : TrackKind::Midi;
 }
 
+JsonValue fxSlotToJson(const FxSlot& fx) {
+    JsonValue o = JsonValue::makeObject();
+    o["id"] = fx.id;
+    o["name"] = fx.name;
+    o["plugin_path"] = fx.plugin_path;
+    o["class_id"] = fx.class_id;
+    o["state_file"] = fx.state_file;
+    o["enabled"] = fx.enabled;
+    return o;
+}
+
+std::vector<FxSlot> fxSlotsFromJson(const JsonValue& arr) {
+    std::vector<FxSlot> out;
+    if (!arr.isArray()) return out;
+    for (const auto& o : arr.asArray()) {
+        FxSlot fx;
+        fx.id = o.at("id").asStringOr("");
+        fx.name = o.at("name").asStringOr("");
+        fx.plugin_path = o.at("plugin_path").asStringOr("");
+        fx.class_id = o.at("class_id").asStringOr("");
+        fx.state_file = o.at("state_file").asStringOr("");
+        fx.enabled = o.at("enabled").asBool(true);
+        out.push_back(std::move(fx));
+    }
+    return out;
+}
+
+JsonValue fxSlotsToJson(const std::vector<FxSlot>& slots) {
+    JsonValue arr = JsonValue::makeArray();
+    for (const auto& fx : slots) arr.push_back(fxSlotToJson(fx));
+    return arr;
+}
+
 } // namespace
 
 const InstrumentSlot* Project::findInstrument(const std::string& inst_id) const {
@@ -93,6 +126,12 @@ Result Project::validate() const {
                 return Result::fail("MIDI track '" + trk.id + "' references unknown instrument_id: '" +
                                     trk.instrument_id + "'");
             }
+            for (const auto& extra : trk.instrument_ids_extra) {
+                if (!extra.empty() && inst_ids.find(extra) == inst_ids.end()) {
+                    return Result::fail("MIDI track '" + trk.id + "' references unknown extra instrument_id: '" +
+                                        extra + "'");
+                }
+            }
         } else {
             if (trk.channels < 1 || trk.channels > 8) {
                 return Result::fail("Audio track '" + trk.id + "' channels must be 1..8");
@@ -100,6 +139,26 @@ Result Project::validate() const {
             if (trk.start_sample < 0 || trk.trim_start_sample < 0) {
                 return Result::fail("Audio track '" + trk.id + "' has negative sample offset");
             }
+        }
+    }
+
+    {
+        std::set<std::string> fx_ids;
+        auto checkFx = [&fx_ids](const std::vector<FxSlot>& slots, const std::string& owner) -> Result {
+            for (const auto& fx : slots) {
+                if (fx.id.empty()) return Result::fail("FxSlot on '" + owner + "' has empty id");
+                if (!fx_ids.insert(fx.id).second) {
+                    return Result::fail("Duplicate FxSlot id: " + fx.id);
+                }
+                if (fx.plugin_path.empty()) {
+                    return Result::fail("FxSlot '" + fx.id + "' missing plugin_path");
+                }
+            }
+            return Result::success();
+        };
+        if (Result r = checkFx(master_bus.fx_slots, "master_bus"); !r) return r;
+        for (const auto& trk : tracks) {
+            if (Result r = checkFx(trk.fx_slots, trk.id); !r) return r;
         }
     }
 
@@ -122,6 +181,9 @@ Result Project::saveFile(const std::string& ethdaw_path, const Project& project)
     mb["channels"] = project.master_bus.channels;
     mb["channel_mask"] = project.master_bus.channel_mask;
     mb["volume_db"] = static_cast<double>(project.master_bus.volume_db);
+    if (!project.master_bus.fx_slots.empty()) {
+        mb["fx_slots"] = fxSlotsToJson(project.master_bus.fx_slots);
+    }
     root["master_bus"] = std::move(mb);
 
     // Conductor map
@@ -193,6 +255,11 @@ Result Project::saveFile(const std::string& ethdaw_path, const Project& project)
             to["midi_file"] = trk.midi_file;
             to["midi_channel"] = static_cast<int>(trk.midi_channel);
             to["instrument_id"] = trk.instrument_id;
+            if (!trk.instrument_ids_extra.empty()) {
+                JsonValue extras = JsonValue::makeArray();
+                for (const auto& e : trk.instrument_ids_extra) extras.push_back(JsonValue(e));
+                to["instrument_ids_extra"] = std::move(extras);
+            }
         } else {
             to["audio_file"] = trk.audio_file;
             to["channels"] = trk.channels;
@@ -204,6 +271,9 @@ Result Project::saveFile(const std::string& ethdaw_path, const Project& project)
             to["fade_in_samples"] = trk.fade_in_samples;
             to["fade_out_samples"] = trk.fade_out_samples;
             to["clip_gain_db"] = static_cast<double>(trk.clip_gain_db);
+        }
+        if (!trk.fx_slots.empty()) {
+            to["fx_slots"] = fxSlotsToJson(trk.fx_slots);
         }
         trks.push_back(std::move(to));
     }
@@ -249,6 +319,9 @@ Result Project::loadFile(const std::string& ethdaw_path, Project& out) {
         out.master_bus.channel_mask = static_cast<uint32_t>(
             mb.at("channel_mask").asInt64(defaultChannelMask(out.master_bus.layout)));
         out.master_bus.volume_db = static_cast<float>(mb.at("volume_db").asDouble(0.0));
+        if (mb.contains("fx_slots")) {
+            out.master_bus.fx_slots = fxSlotsFromJson(mb.at("fx_slots"));
+        }
     }
 
     out.conductor = TempoMap{};
@@ -316,6 +389,11 @@ Result Project::loadFile(const std::string& ethdaw_path, Project& out) {
                 trk.midi_file = to.at("midi_file").asStringOr("");
                 trk.midi_channel = static_cast<uint8_t>(to.at("midi_channel").asInt(1));
                 trk.instrument_id = to.at("instrument_id").asStringOr("");
+                if (to.contains("instrument_ids_extra") && to.at("instrument_ids_extra").isArray()) {
+                    for (const auto& e : to.at("instrument_ids_extra").asArray()) {
+                        trk.instrument_ids_extra.push_back(e.asStringOr(""));
+                    }
+                }
             } else {
                 trk.audio_file = to.at("audio_file").asStringOr("");
                 trk.channels = static_cast<uint32_t>(to.at("channels").asInt64(2));
@@ -328,6 +406,9 @@ Result Project::loadFile(const std::string& ethdaw_path, Project& out) {
                 trk.fade_in_samples = to.at("fade_in_samples").asInt64(0);
                 trk.fade_out_samples = to.at("fade_out_samples").asInt64(0);
                 trk.clip_gain_db = static_cast<float>(to.at("clip_gain_db").asDouble(0.0));
+            }
+            if (to.contains("fx_slots")) {
+                trk.fx_slots = fxSlotsFromJson(to.at("fx_slots"));
             }
             out.tracks.push_back(std::move(trk));
         }

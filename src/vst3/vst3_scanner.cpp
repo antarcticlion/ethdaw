@@ -28,6 +28,20 @@ std::string toLowerCopy(std::string s) {
     return s;
 }
 
+bool containsFxSubCategory(const std::string& sub_cat) {
+    // VST3 subcategory tokens are '|'-separated; FX plugins carry "Fx".
+    std::string lo = toLowerCopy(sub_cat);
+    size_t start = 0;
+    while (start <= lo.size()) {
+        size_t sep = lo.find('|', start);
+        std::string tok = lo.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
+        if (tok == "fx" || tok.find("effect") != std::string::npos) return true;
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return false;
+}
+
 bool containsInstrumentSubCategory(const std::string& sub_cat) {
     std::string lo = toLowerCopy(sub_cat);
     return lo.find("instrument") != std::string::npos ||
@@ -230,6 +244,7 @@ Result Vst3Scanner::scanBundle(const std::string& bundle_or_binary_path,
                 pi.version = ci2.version;
                 pi.sub_categories = ci2.subCategories;
                 pi.is_instrument = containsInstrumentSubCategory(pi.sub_categories);
+                pi.is_fx = containsFxSubCategory(pi.sub_categories);
                 out_plugins.push_back(std::move(pi));
                 continue;
             }

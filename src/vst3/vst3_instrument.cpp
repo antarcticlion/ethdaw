@@ -635,11 +635,45 @@ Result Vst3Instrument::load(const std::string& bundle_or_binary_path, const std:
         impl_->component->activateBus(kEvent, kInput, i, 1);
     }
     for (int32 i = 0; i < impl_->num_audio_in_buses; ++i) {
-        impl_->component->activateBus(kAudio, kInput, i, 0);
+        impl_->component->activateBus(kAudio, kInput, i, fx_mode_ && i == 0 ? 1 : 0);
     }
 
     SpeakerArrangement out_arr = speakerArrangementForChannels(output_channels_);
-    impl_->processor->setBusArrangements(nullptr, 0, &out_arr, 1);
+    fx_input_channels_ = 0;
+    if (fx_mode_ && impl_->num_audio_in_buses > 0) {
+        uint32_t in_avail = 0;
+        BusInfo in_bus{};
+        if (impl_->component->getBusInfo(kAudio, kInput, 0, in_bus) == kResultOk &&
+            in_bus.channelCount >= 1 && in_bus.channelCount <= 8) {
+            in_avail = static_cast<uint32_t>(in_bus.channelCount);
+        }
+        // Try requested input count first, then common fallbacks.
+        std::vector<uint32_t> candidates;
+        auto addCand = [&candidates, in_avail](uint32_t v) {
+            if (v >= 1 && v <= 8 && v <= in_avail &&
+                std::find(candidates.begin(), candidates.end(), v) == candidates.end()) {
+                candidates.push_back(v);
+            }
+        };
+        addCand(fx_requested_in_);
+        addCand(2);
+        addCand(in_avail);
+        addCand(1);
+        for (uint32_t c : candidates) {
+            SpeakerArrangement in_arr = speakerArrangementForChannels(c);
+            if (impl_->processor->setBusArrangements(&in_arr, 1, &out_arr, 1) == kResultOk) {
+                fx_input_channels_ = c;
+                break;
+            }
+        }
+        if (fx_input_channels_ == 0) {
+            // No input arrangement accepted: fall back to instrument-style
+            // arrangement; processBlockFx will passthrough-copy.
+            impl_->processor->setBusArrangements(nullptr, 0, &out_arr, 1);
+        }
+    } else {
+        impl_->processor->setBusArrangements(nullptr, 0, &out_arr, 1);
+    }
 
     loaded_ = true;
     prepare(sample_rate_, max_block_size_);
@@ -916,15 +950,35 @@ Result Vst3Instrument::loadStateFromFile(const std::string& state_path) {
     return loadState(bytes);
 }
 
-void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
-                                  AudioBuffer& out_buffer,
-                                  uint32_t num_frames) {
+void Vst3Instrument::processBlockImpl(const std::vector<ScheduledMidiEvent>& events,
+                                      AudioBuffer& out_buffer,
+                                      uint32_t num_frames,
+                                      const AudioBuffer* in_buffer) {
     if (out_buffer.numChannels() < output_channels_ || out_buffer.numFrames() < num_frames) {
         out_buffer.allocate(output_channels_, num_frames, sample_rate_,
                             inferChannelLayout(output_channels_), 0);
     }
     for (uint32_t c = 0; c < output_channels_; ++c) {
         std::fill(out_buffer.channels[c].begin(), out_buffer.channels[c].begin() + num_frames, 0.0f);
+    }
+
+    if (in_buffer && fx_input_channels_ == 0) {
+        // FX mode but no input arrangement was negotiated: passthrough copy.
+        uint32_t ch = std::min({static_cast<uint32_t>(in_buffer->numChannels()),
+                                      static_cast<uint32_t>(out_buffer.numChannels()), 8u});
+        uint32_t fr = std::min({num_frames,
+                                      static_cast<uint32_t>(in_buffer->numFrames()),
+                                      static_cast<uint32_t>(out_buffer.numFrames())});
+        for (uint32_t c = 0; c < ch; ++c) {
+            std::copy(in_buffer->channels[c].begin(),
+                      in_buffer->channels[c].begin() + fr,
+                      out_buffer.channels[c].begin());
+        }
+        for (uint32_t c = ch; c < out_buffer.numChannels() && c < 8; ++c) {
+            std::fill(out_buffer.channels[c].begin(),
+                      out_buffer.channels[c].begin() + std::min(num_frames, static_cast<uint32_t>(out_buffer.numFrames())), 0.0f);
+        }
+        return;
     }
 
     if (!loaded_ || !impl_->processor || num_frames == 0) return;
@@ -1066,6 +1120,18 @@ void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
     }
 
     // 4. Prepare non-interleaved output pointers directly into AudioBuffer
+    float* in_ptrs[8]{};
+    AudioBusBuffers in_bus{};
+    if (in_buffer) {
+        for (uint32_t c = 0; c < fx_input_channels_ && c < 8; ++c) {
+            in_ptrs[c] = (c < in_buffer->numChannels() && in_buffer->channels[c].data())
+                             ? const_cast<float*>(in_buffer->channels[c].data())
+                             : impl_->dummy_in_buf.data();
+        }
+        in_bus.numChannels = static_cast<int32>(fx_input_channels_);
+        in_bus.silenceFlags = 0;
+        in_bus.channelBuffers32 = in_ptrs;
+    }
     float* out_ptrs[8]{};
     for (uint32_t c = 0; c < output_channels_ && c < 8; ++c) {
         out_ptrs[c] = out_buffer.channels[c].data();
@@ -1092,9 +1158,9 @@ void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
     pdata.processMode = offline_mode_ ? kOffline : kRealtime;
     pdata.symbolicSampleSize = kSample32;
     pdata.numSamples = static_cast<int32>(num_frames);
-    pdata.numInputs = 0;
+    pdata.numInputs = in_buffer ? 1 : 0;
     pdata.numOutputs = 1;
-    pdata.inputs = nullptr;
+    pdata.inputs = in_buffer ? &in_bus : nullptr;
     pdata.outputs = &out_bus;
     pdata.inputParameterChanges = &impl_->in_params;
     pdata.outputParameterChanges = &impl_->out_params;
@@ -1103,6 +1169,23 @@ void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
     pdata.processContext = &pctx;
 
     impl_->processor->process(pdata);
+}
+
+void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
+                                  AudioBuffer& out_buffer,
+                                  uint32_t num_frames) {
+    processBlockImpl(events, out_buffer, num_frames, nullptr);
+}
+
+void Vst3Instrument::processBlockFx(const std::vector<ScheduledMidiEvent>& events,
+                                    AudioBuffer& in_buffer,
+                                    AudioBuffer& out_buffer,
+                                    uint32_t num_frames) {
+    const uint32_t fr = std::min(num_frames, static_cast<uint32_t>(out_buffer.numFrames()));
+    for (uint32_t c = output_channels_; c < out_buffer.numChannels() && c < 8; ++c) {
+        std::fill(out_buffer.channels[c].begin(), out_buffer.channels[c].begin() + fr, 0.0f);
+    }
+    processBlockImpl(events, out_buffer, num_frames, &in_buffer);
 }
 
 vst3::IPlugView* Vst3Instrument::createPlugView() {

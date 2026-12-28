@@ -1,5 +1,6 @@
 #include "ui/main_window.hpp"
 #include "ui/export_dialog.hpp"
+#include "ui/fx_chain_dialog.hpp"
 
 #include "core/app_info.hpp"
 #include "core/utf8_path.hpp"
@@ -25,6 +26,7 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <filesystem>
 
@@ -214,6 +216,13 @@ void MainWindow::setupTransportBar() {
     master_layout_combo_->addItem("7.1 (8ch)",    static_cast<int>(ChannelLayout::Surround71));
     master_layout_combo_->setCurrentIndex(1);
     tb->addWidget(master_layout_combo_);
+
+    auto* master_fx_btn = new QPushButton("Master FX", this);
+    master_fx_btn->setToolTip("マスターバスFXチェーン編集");
+    tb->addWidget(master_fx_btn);
+    connect(master_fx_btn, &QPushButton::clicked, this, [this]() {
+        openFxChainDialog("");
+    });
 
     auto* add_midi_btn = new QPushButton("+ MIDI", this);
     auto* add_wav_btn = new QPushButton("+ Audio", this);
@@ -1208,7 +1217,116 @@ Vst3ParamDialog* MainWindow::openInstrumentDialog(const QString& track_id) {
     return openInstrumentDialogByInstId(QString::fromStdString(trk->instrument_id));
 }
 
+const FxSlot* MainWindow::findFxSlot(const std::string& fx_id) const {
+    for (const auto& fx : project_.master_bus.fx_slots) {
+        if (fx.id == fx_id) return &fx;
+    }
+    for (const auto& trk : project_.tracks) {
+        for (const auto& fx : trk.fx_slots) {
+            if (fx.id == fx_id) return &fx;
+        }
+    }
+    return nullptr;
+}
+
+Vst3EditorWindow* MainWindow::openFxEditor(const std::string& fx_id) {
+    startAudioDeviceIfNeeded();
+    const FxSlot* fx = findFxSlot(fx_id);
+    if (!fx || !engine_.hasFxInstance(fx_id)) return nullptr;
+
+    const std::string key = "fx:" + fx_id;
+    auto eit = vst3_editors_.find(key);
+    if (eit != vst3_editors_.end() && eit->second) {
+        eit->second->show();
+        eit->second->raise();
+        eit->second->activateWindow();
+        rebuildPluginBar();
+        return eit->second;
+    }
+
+    vst3::IPlugView* view = engine_.createFxPlugView(fx_id);
+    if (!view) return nullptr;
+
+    InstrumentSlot tmp;
+    tmp.id = fx_id;
+    tmp.name = fx->name;
+    tmp.type = InstrumentType::Vst3;
+    tmp.plugin_path = fx->plugin_path;
+    tmp.class_id = fx->class_id;
+    tmp.state_file = fx->state_file;
+    std::string resolved_state = fx->state_file.empty() ? "" : project_.resolveAssetPath(fx->state_file);
+    auto* win = new Vst3EditorWindow(&engine_, tmp, resolved_state, this);
+    bool attached = win->attachView(view);
+    view->release();
+    if (!attached) {
+        delete win;
+        return nullptr;
+    }
+
+    vst3_editors_[key] = win;
+    win->setAttribute(Qt::WA_DeleteOnClose);
+    connect(win, &Vst3EditorWindow::stateSaved, this, [this](const QString&, const QString& path) {
+        statusBar()->showMessage("Saved VST3 FX state: " + path, 3500);
+    });
+    connect(win, &Vst3EditorWindow::stateLoaded, this, [this](const QString&, const QString& path) {
+        statusBar()->showMessage("Loaded VST3 FX state: " + path, 3500);
+    });
+    connect(win, &QObject::destroyed, this, [this, key]() {
+        vst3_editors_.erase(key);
+        rebuildPluginBar();
+    });
+    win->show();
+    rebuildPluginBar();
+    return win;
+}
+
+void MainWindow::openFxChainDialog(const std::string& track_id) {
+    startAudioDeviceIfNeeded();
+    Track* trk = track_id.empty() ? nullptr : project_.findTrack(track_id);
+    if (!track_id.empty() && !trk) return;
+    std::vector<FxSlot> chain = trk ? trk->fx_slots : project_.master_bus.fx_slots;
+
+    std::vector<Vst3PluginInfo> available;
+    for (auto& pi : Vst3Scanner::scanDefaultPaths(false)) {
+        if (pi.is_fx) available.push_back(std::move(pi));
+    }
+
+    const QString title = trk ? ("FXチェーン: " + QString::fromStdString(trk->name))
+                              : QString("FXチェーン: Master Bus");
+    FxChainDialog dlg(title, chain, available, this);
+    dlg.setEditorCallback([this](const std::string& fx_id) { openFxEditor(fx_id); });
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    std::vector<FxSlot> edited = dlg.chain();
+    // Assign ids / default state paths to newly added slots.
+    std::set<std::string> used_ids;
+    for (const auto& t : project_.tracks)
+        for (const auto& f : t.fx_slots) used_ids.insert(f.id);
+    for (const auto& f : project_.master_bus.fx_slots) used_ids.insert(f.id);
+    int counter = 1;
+    for (auto& fx : edited) {
+        if (fx.id.empty()) {
+            std::string nid;
+            do {
+                nid = "fx_" + std::to_string(counter++);
+            } while (used_ids.count(nid));
+            fx.id = nid;
+            used_ids.insert(nid);
+        }
+        if (fx.state_file.empty()) {
+            fx.state_file = "assets/states/" + fx.id + ".vststate";
+        }
+    }
+
+    if (trk) trk->fx_slots = edited;
+    else project_.master_bus.fx_slots = edited;
+    reloadEngineAndUi();
+}
+
 QWidget* MainWindow::openInstrumentEditor(const QString& track_id) {
+    // Ensure the audio device is running so in-plugin auditions are audible
+    // even while the transport is stopped.
+    startAudioDeviceIfNeeded();
     // 1. Prefer native VST3 IPlugView GUI when available
     if (Vst3EditorWindow* native_win = openVst3NativeEditor(track_id)) {
         return native_win;
@@ -1299,10 +1417,53 @@ void MainWindow::rebuildPluginBar() {
         plugin_bar_layout_->addWidget(btn);
         plugin_toggle_btns_[iid] = btn;
     }
+    // FX insert slots (track chains + master chain), keyed "fx:<id>"
+    auto addFxButton = [this](const FxSlot& fx) {
+        if (!engine_.hasFxInstance(fx.id)) return;
+        const std::string key = "fx:" + fx.id;
+        QString label = "FX: " + QString::fromStdString(engine_.fxDisplayName(fx.id));
+        if (label == "FX: ") label = "FX: " + QString::fromStdString(fx.name);
+        auto* btn = new QPushButton(label, plugin_bar_);
+        btn->setCheckable(true);
+        btn->setToolTip(QString("Panel: %1").arg(label));
+        btn->setStyleSheet(
+            "QPushButton { background: #2A3038; color: #9AA4B2; border: 1px solid #3A424E; border-radius: 3px; padding: 2px 10px; font-size: 11px; }"
+            "QPushButton:checked { background: #2E86DE; color: white; border-color: #2E86DE; }");
+        auto eit = vst3_editors_.find(key);
+        btn->setChecked(eit != vst3_editors_.end() && eit->second && eit->second->isVisible());
+        connect(btn, &QPushButton::toggled, this, [this, key](bool on) {
+            onPluginPanelToggled(key, on);
+        });
+        plugin_bar_layout_->addWidget(btn);
+        plugin_toggle_btns_[key] = btn;
+    };
+    for (const auto& trk : project_.tracks) {
+        for (const auto& fx : trk.fx_slots) addFxButton(fx);
+    }
+    for (const auto& fx : project_.master_bus.fx_slots) addFxButton(fx);
     plugin_bar_layout_->addStretch(1);
 }
 
 void MainWindow::onPluginPanelToggled(const std::string& inst_id, bool on) {
+    if (inst_id.rfind("fx:", 0) == 0) {
+        const std::string fx_id = inst_id.substr(3);
+        auto fx_eit = vst3_editors_.find(inst_id);
+        if (on) {
+            if (fx_eit != vst3_editors_.end() && fx_eit->second) {
+                fx_eit->second->show();
+                fx_eit->second->raise();
+                fx_eit->second->activateWindow();
+                return;
+            }
+            if (!openFxEditor(fx_id)) {
+                auto bit = plugin_toggle_btns_.find(inst_id);
+                if (bit != plugin_toggle_btns_.end() && bit->second) bit->second->setChecked(false);
+            }
+        } else {
+            if (fx_eit != vst3_editors_.end() && fx_eit->second) fx_eit->second->hide();
+        }
+        return;
+    }
     auto eit = vst3_editors_.find(inst_id);
     if (on) {
         if (eit != vst3_editors_.end() && eit->second) {
@@ -1413,6 +1574,34 @@ void MainWindow::rebuildTrackListUi() {
             project_.tracks.erase(std::remove_if(project_.tracks.begin(), project_.tracks.end(),
                                                  [&](const Track& t) { return t.id == sid; }),
                                   project_.tracks.end());
+            reloadEngineAndUi();
+        });
+        connect(row, &TrackRowWidget::extraInstrumentsChanged, this,
+                [this](const QString& id, const QStringList& inst_ids) {
+            Track* t = project_.findTrack(id.toStdString());
+            if (!t) return;
+            t->instrument_ids_extra.clear();
+            for (const auto& qid : inst_ids) {
+                t->instrument_ids_extra.push_back(qid.toStdString());
+            }
+            reloadEngineAndUi();
+        });
+        connect(row, &TrackRowWidget::openFxChainRequested, this, [this](const QString& id) {
+            openFxChainDialog(id.toStdString());
+        });
+        connect(row, &TrackRowWidget::trackReorderRequested, this,
+                [this](const QString& id, int delta) {
+            auto& tracks = project_.tracks;
+            int from = -1;
+            for (size_t i = 0; i < tracks.size(); ++i) {
+                if (tracks[i].id == id.toStdString()) { from = static_cast<int>(i); break; }
+            }
+            if (from < 0) return;
+            int to = std::clamp(from + delta, 0, static_cast<int>(tracks.size()) - 1);
+            if (to == from) return;
+            Track moving = std::move(tracks[static_cast<size_t>(from)]);
+            tracks.erase(tracks.begin() + from);
+            tracks.insert(tracks.begin() + to, std::move(moving));
             reloadEngineAndUi();
         });
     }

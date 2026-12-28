@@ -4,6 +4,7 @@
 #include "core/midi_types.hpp"
 #include "core/types.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -82,6 +83,30 @@ public:
     virtual void processBlock(const std::vector<ScheduledMidiEvent>& events,
                               AudioBuffer& out_buffer,
                               uint32_t num_frames) = 0;
+
+    // FX-insert processing: transform `in_buffer` into `out_buffer`
+    // (channel counts may differ; the host adapts). Default is a copy
+    // passthrough for non-FX-capable implementations (e.g. BuiltinSynth).
+    virtual void processBlockFx(const std::vector<ScheduledMidiEvent>& events,
+                                AudioBuffer& in_buffer,
+                                AudioBuffer& out_buffer,
+                                uint32_t num_frames) {
+        (void)events;
+        uint32_t ch = std::min({static_cast<uint32_t>(in_buffer.numChannels()),
+                                  static_cast<uint32_t>(out_buffer.numChannels()), 8u});
+        uint32_t frames = std::min({num_frames,
+                                        static_cast<uint32_t>(in_buffer.numFrames()),
+                                        static_cast<uint32_t>(out_buffer.numFrames())});
+        for (uint32_t c = 0; c < ch; ++c) {
+            std::copy(in_buffer.channels[c].begin(),
+                      in_buffer.channels[c].begin() + frames,
+                      out_buffer.channels[c].begin());
+        }
+        for (uint32_t c = ch; c < out_buffer.numChannels() && c < 8; ++c) {
+            std::fill(out_buffer.channels[c].begin(),
+                      out_buffer.channels[c].begin() + num_frames, 0.0f);
+        }
+    }
 };
 
 } // namespace ethdaw

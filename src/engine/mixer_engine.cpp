@@ -72,6 +72,7 @@ Result MixerEngine::loadProject(const Project& project, uint32_t max_block_size)
 
     load_warnings_.clear();
     instruments_.clear();
+    fx_instances_.clear();
     midi_tracks_.clear();
     audio_tracks_.clear();
 
@@ -103,6 +104,50 @@ Result MixerEngine::loadProject(const Project& project, uint32_t max_block_size)
         auto synth = std::make_unique<BuiltinSynth>(slot.preset_index);
         synth->prepare(project_.sample_rate, max_block_size_);
         instruments_[slot.id] = std::move(synth);
+    }
+
+    // 1b. Instantiate FX slots (track chains + master chain)
+    {
+        auto loadFxSlot = [&](const FxSlot& fx, uint32_t requested_in) {
+            auto vst = std::make_unique<Vst3Instrument>();
+            vst->setFxMode(requested_in);
+            std::string resolved_plugin = project_.resolveAssetPath(fx.plugin_path);
+            Result lr = vst->load(resolved_plugin, fx.class_id);
+            if (lr) {
+                vst->prepare(project_.sample_rate, max_block_size_);
+                if (!fx.state_file.empty()) {
+                    std::string resolved_state = project_.resolveAssetPath(fx.state_file);
+                    std::error_code ec;
+                    if (fs::exists(fsPathFromUtf8(resolved_state), ec)) {
+                        Result sr = vst->loadStateFromFile(resolved_state);
+                        if (!sr) {
+                            load_warnings_.push_back("FX '" + fx.id + "' state load warning: " + sr.error);
+                        }
+                    }
+                }
+                fx_instances_[fx.id] = std::move(vst);
+                return;
+            }
+            load_warnings_.push_back("FX VST3 '" + fx.name + "' (" + fx.plugin_path +
+                                     ") failed to load [" + lr.error + "]; slot will be bypassed.");
+        };
+        for (const auto& trk : project_.tracks) {
+            uint32_t req_in = 2;
+            if (trk.kind == TrackKind::Audio) {
+                req_in = std::clamp(trk.channels, 1u, 8u);
+            } else {
+                for (const auto& iid : trk.allInstrumentIds()) {
+                    auto iit = instruments_.find(iid);
+                    if (iit != instruments_.end() && iit->second) {
+                        req_in = std::max(req_in, std::clamp(iit->second->outputChannels(), 1u, 8u));
+                    }
+                }
+            }
+            for (const auto& fx : trk.fx_slots) loadFxSlot(fx, req_in);
+        }
+        for (const auto& fx : project_.master_bus.fx_slots) {
+            loadFxSlot(fx, std::clamp(project_.master_bus.channels, 1u, 8u));
+        }
     }
 
     std::map<std::string, SmfFile> smf_cache;
@@ -274,6 +319,23 @@ Result MixerEngine::saveAllVst3States() {
             if (!r) return r;
         }
     }
+    auto saveFxList = [&](const std::vector<FxSlot>& slots) -> Result {
+        for (const auto& slot : slots) {
+            if (slot.state_file.empty()) continue;
+            auto it = fx_instances_.find(slot.id);
+            if (it == fx_instances_.end() || !it->second || !it->second->isVst3()) continue;
+            auto* vst = dynamic_cast<Vst3Instrument*>(it->second.get());
+            if (vst) {
+                Result r = vst->saveStateToFile(project_.resolveAssetPath(slot.state_file));
+                if (!r) return r;
+            }
+        }
+        return Result::success();
+    };
+    if (Result r = saveFxList(project_.master_bus.fx_slots); !r) return r;
+    for (const auto& trk : project_.tracks) {
+        if (Result r = saveFxList(trk.fx_slots); !r) return r;
+    }
     return Result::success();
 }
 
@@ -281,6 +343,96 @@ vst3::IPlugView* MixerEngine::createInstrumentPlugView(const std::string& instru
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = instruments_.find(instrument_id);
     if (it == instruments_.end() || !it->second || !it->second->isVst3()) return nullptr;
+    auto* vst = dynamic_cast<Vst3Instrument*>(it->second.get());
+    return vst ? vst->createPlugView() : nullptr;
+}
+
+bool MixerEngine::hasFxInstance(const std::string& fx_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    return it != fx_instances_.end() && it->second;
+}
+
+bool MixerEngine::isFxVst3(const std::string& fx_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    return it != fx_instances_.end() && it->second && it->second->isVst3();
+}
+
+std::string MixerEngine::fxDisplayName(const std::string& fx_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it != fx_instances_.end() && it->second) return it->second->name();
+    return "";
+}
+
+std::vector<InstrumentParamInfo> MixerEngine::getFxParameters(const std::string& fx_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second) return {};
+    return it->second->getParameters();
+}
+
+double MixerEngine::getFxParameter(const std::string& fx_id, uint32_t param_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second) return 0.0;
+    return it->second->getParameterNormalized(param_id);
+}
+
+bool MixerEngine::setFxParameter(const std::string& fx_id, uint32_t param_id, double norm_value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second) return false;
+    return it->second->setParameterNormalized(param_id, norm_value);
+}
+
+std::string MixerEngine::formatFxParameter(const std::string& fx_id, uint32_t param_id, double norm_value) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second) return "";
+    return it->second->formatParameterValue(param_id, norm_value);
+}
+
+Result MixerEngine::saveFxState(const std::string& fx_id, const std::string& state_path) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second) {
+        return Result::fail("Unknown fx_id: " + fx_id);
+    }
+    std::vector<uint8_t> bytes;
+    Result r = it->second->saveState(bytes);
+    if (!r) return r;
+    fs::path p = fsPathFromUtf8(state_path);
+    if (p.has_parent_path()) {
+        std::error_code ec;
+        fs::create_directories(p.parent_path(), ec);
+    }
+    std::ofstream ofs = openOutputFileUtf8(state_path, std::ios::binary);
+    if (!ofs) return Result::fail("Cannot write FX state file: " + state_path);
+    if (!bytes.empty()) {
+        ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    if (!ofs) return Result::fail("Failed writing FX state file: " + state_path);
+    return Result::success();
+}
+
+Result MixerEngine::loadFxState(const std::string& fx_id, const std::string& state_path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second) {
+        return Result::fail("Unknown fx_id: " + fx_id);
+    }
+    std::ifstream ifs = openInputFileUtf8(state_path, std::ios::binary);
+    if (!ifs) return Result::fail("Cannot open FX state file: " + state_path);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    return it->second->loadState(bytes);
+}
+
+vst3::IPlugView* MixerEngine::createFxPlugView(const std::string& fx_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = fx_instances_.find(fx_id);
+    if (it == fx_instances_.end() || !it->second || !it->second->isVst3()) return nullptr;
     auto* vst = dynamic_cast<Vst3Instrument*>(it->second.get());
     return vst ? vst->createPlugView() : nullptr;
 }
@@ -503,16 +655,25 @@ void MixerEngine::resetAllInstrumentsLocked() {
     for (auto& kv : instruments_) {
         if (kv.second) kv.second->reset();
     }
+    for (auto& kv : fx_instances_) {
+        if (kv.second) kv.second->reset();
+    }
 }
 
 void MixerEngine::allNotesOffLocked() {
     for (auto& kv : instruments_) {
         if (kv.second) kv.second->allNotesOff();
     }
+    for (auto& kv : fx_instances_) {
+        if (kv.second) kv.second->allNotesOff();
+    }
 }
 
 void MixerEngine::setAllInstrumentsOfflineLocked(bool offline) {
     for (auto& kv : instruments_) {
+        if (kv.second) kv.second->setOfflineMode(offline);
+    }
+    for (auto& kv : fx_instances_) {
         if (kv.second) kv.second->setOfflineMode(offline);
     }
 }
@@ -574,13 +735,52 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
 
     bool transport_playing = force_active || playing_.load(std::memory_order_acquire);
     bool has_live_activity = (!force_active) && (!live_midi_queue_.empty() || live_held_notes_ > 0 || live_tail_samples_ > 0);
-    if (!transport_playing && !has_live_activity) {
+    if (!transport_playing && !has_live_activity &&
+        !process_while_stopped_.load(std::memory_order_acquire)) {
         return;
     }
 
     int64_t block_start = playhead_sample_.load(std::memory_order_acquire);
     int64_t block_end = block_start + static_cast<int64_t>(num_frames);
     ProcessTransportInfo tinfo = computeTransportInfoLocked(block_start, transport_playing);
+
+    // FX insert chains: run enabled VST3 effect slots over `buf` in order,
+    // ping-ponging with scratch_fx_. Channel-count mismatches are adapted
+    // by copy/truncate (plugin input channels are zero-padded inside the
+    // VST3 wrapper; output beyond the buffer width is dropped).
+    auto applyFxChain = [&](const std::vector<FxSlot>& chain, AudioBuffer& buf,
+                            uint32_t frames, const std::vector<ScheduledMidiEvent>* evts) {
+        if (chain.empty()) return;
+        static const std::vector<ScheduledMidiEvent> kNoEvents;
+        for (const auto& fx : chain) {
+            if (!fx.enabled) continue;
+            auto fit = fx_instances_.find(fx.id);
+            if (fit == fx_instances_.end() || !fit->second) continue;
+            IInstrument* fxi = fit->second.get();
+            const uint32_t ch = buf.numChannels();
+            if (scratch_fx_.numChannels() != ch || scratch_fx_.numFrames() < frames) {
+                scratch_fx_.allocate(ch, frames, project_.sample_rate, buf.layout, buf.channel_mask);
+            }
+            fxi->setTransportInfo(tinfo);
+            fxi->processBlockFx(evts ? *evts : kNoEvents, buf, scratch_fx_, frames);
+            if (scratch_fx_.numChannels() == ch) {
+                std::swap(buf, scratch_fx_);
+            } else {
+                const uint32_t copy_ch = std::min(ch, static_cast<uint32_t>(scratch_fx_.numChannels()));
+                const uint32_t fr = std::min({frames,
+                                        static_cast<uint32_t>(scratch_fx_.numFrames()),
+                                        static_cast<uint32_t>(buf.numFrames())});
+                for (uint32_t c = 0; c < copy_ch; ++c) {
+                    std::copy(scratch_fx_.channels[c].begin(),
+                              scratch_fx_.channels[c].begin() + fr,
+                              buf.channels[c].begin());
+                }
+                for (uint32_t c = copy_ch; c < ch; ++c) {
+                    std::fill(buf.channels[c].begin(), buf.channels[c].begin() + fr, 0.0f);
+                }
+            }
+        }
+    };
 
     bool any_solo = false;
     for (const auto& trk : project_.tracks) {
@@ -621,8 +821,14 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
     for (size_t i = 0; i < project_.tracks.size(); ++i) {
         const Track& trk = project_.tracks[i];
         if (trk.kind != TrackKind::Midi) continue;
-        auto& group = findGroup(trk.instrument_id);
-        group.track_indices.push_back(i);
+        // Layered instruments: this track feeds every assigned slot group.
+        // (Resolve indices first: findGroup may reallocate slot_groups.)
+        std::vector<size_t> gidx;
+        for (const auto& iid : trk.allInstrumentIds()) {
+            SlotGroupScratch& g = findGroup(iid);
+            gidx.push_back(static_cast<size_t>(&g - slot_groups.data()));
+            slot_groups[gidx.back()].track_indices.push_back(i);
+        }
 
         bool audible = isTrackAudible(trk);
         if (transport_playing) {
@@ -644,7 +850,7 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
                     ScheduledMidiEvent se;
                     se.sample_offset = static_cast<uint32_t>(it->sample - block_start);
                     se.event = it->event;
-                    group.events.push_back(se);
+                    for (size_t gi : gidx) slot_groups[gi].events.push_back(se);
                     if (audible && it->event.kind == MidiEventKind::NoteOn && it->event.data2 > 0) {
                         contributed[i] = 1;
                         track_last_note_sample_[i] = it->sample;
@@ -659,11 +865,12 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         for (const auto& lm : live_midi_queue_) {
             const Track* trk = project_.findTrack(lm.track_id);
             if (!trk || trk->kind != TrackKind::Midi) continue;
-            auto& group = findGroup(trk->instrument_id);
             ScheduledMidiEvent se;
             se.sample_offset = 0;
             se.event = lm.event;
-            group.events.push_back(se);
+            for (const auto& iid : trk->allInstrumentIds()) {
+                findGroup(iid).events.push_back(se);
+            }
         }
         live_midi_queue_.clear();
     }
@@ -703,6 +910,9 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
             }
         }
         if (!any_audible_in_group) continue;
+
+        // Track FX chain of the routing track (first audible in group).
+        applyFxChain(routing_trk->fx_slots, scratch_synth_, num_frames, &group.events);
 
         PanParams pp;
         pp.volume_db = routing_trk->volume_db;
@@ -786,6 +996,8 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
             }
         }
 
+        applyFxChain(trk.fx_slots, scratch_audio_, num_frames, nullptr);
+
         PanParams pp;
         pp.volume_db = trk.volume_db;
         pp.pan_x = trk.pan_x;
@@ -797,6 +1009,9 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
             storeAtomicMax(track_peaks_[i], pk);
         }
     }
+
+    // 2b. Master FX chain (after mixdown, before master volume)
+    applyFxChain(project_.master_bus.fx_slots, master_out, num_frames, nullptr);
 
     // 3. Apply master volume & update master peak meters
     float master_gain = dbToLinear(project_.master_bus.volume_db);

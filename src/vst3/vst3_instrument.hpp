@@ -57,6 +57,19 @@ public:
                       AudioBuffer& out_buffer,
                       uint32_t num_frames) override;
 
+    // FX-insert mode: must be called before load(). The plugin is then
+    // loaded with an active audio input bus and negotiates arrangements.
+    void setFxMode(uint32_t requested_input_channels) {
+        fx_mode_ = true;
+        fx_requested_in_ = std::max(1u, std::min(8u, requested_input_channels));
+    }
+    bool isFxMode() const { return fx_mode_; }
+    uint32_t fxInputChannels() const { return fx_input_channels_; }
+    void processBlockFx(const std::vector<ScheduledMidiEvent>& events,
+                        AudioBuffer& in_buffer,
+                        AudioBuffer& out_buffer,
+                        uint32_t num_frames) override;
+
     // Native GUI hook for Step 7 (returns addRef'd IPlugView* or nullptr if plugin has no editor view)
     vst3::IPlugView* createPlugView();
     vst3::IEditController* editController() const;
@@ -69,10 +82,17 @@ private:
     uint32_t sample_rate_ = 48000;
     uint32_t max_block_size_ = 512;
     uint32_t output_channels_ = 2;
+    bool fx_mode_ = false;
+    uint32_t fx_requested_in_ = 2;
+    uint32_t fx_input_channels_ = 0; // negotiated at load (0 = passthrough)
     bool offline_mode_ = false;
     ProcessTransportInfo transport_{};
 
     void reconfigureProcessing();
+    void processBlockImpl(const std::vector<ScheduledMidiEvent>& events,
+                          AudioBuffer& out_buffer,
+                          uint32_t num_frames,
+                          const AudioBuffer* in_buffer);
 };
 
 } // namespace ethdaw

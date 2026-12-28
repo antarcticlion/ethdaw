@@ -4,6 +4,7 @@
 #include "ui/meter_widget.hpp"
 
 #include <QWidget>
+#include <QVBoxLayout>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -28,6 +29,7 @@ public:
     MeterWidget* meter() const { return meter_; }
     void setSoloChecked(bool on);
     void setMuteChecked(bool on);
+    void setFxCount(int n);
 
 signals:
     void volumeChanged(const QString& track_id, float db);
@@ -40,6 +42,9 @@ signals:
     void openEditorRequested(const QString& track_id, const QString& editor_kind);
     void openInstrumentRequested(const QString& track_id);
     void removeTrackRequested(const QString& track_id);
+    void extraInstrumentsChanged(const QString& track_id, const QStringList& inst_ids);
+    void openFxChainRequested(const QString& track_id);
+    void trackReorderRequested(const QString& track_id, int delta_rows);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -53,6 +58,17 @@ private:
     QSlider* pan_y_slider_ = nullptr;
     QPushButton* mute_btn_ = nullptr;
     QPushButton* solo_btn_ = nullptr;
+    QPushButton* fx_btn_ = nullptr;
+    QWidget* color_bar_ = nullptr;
+    QVBoxLayout* extra_layout_ = nullptr;
+    std::vector<QComboBox*> extra_combos_;
+    std::vector<InstrumentSlot> instruments_;
+    std::string primary_inst_id_;
+    int drag_press_global_y_ = -1;
+
+    void addExtraInstrumentRow(const QString& selected_id);
+    void refreshExtraHeight();
+    void emitExtraInstrumentsChanged();
 };
 
 } // namespace ethdaw

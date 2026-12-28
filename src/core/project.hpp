@@ -24,6 +24,17 @@ struct InstrumentSlot {
     int preset_index = 0;    // Builtin synth preset or VST program hint
 };
 
+// One VST3 effect inserted in a track FX chain or on the master bus.
+// FX slots are instantiated as audio-input processors (unlike instruments).
+struct FxSlot {
+    std::string id;
+    std::string name;
+    std::string plugin_path; // Path to .vst3 bundle
+    std::string class_id;    // 32-char hex FUID
+    std::string state_file;  // Relative path to external .vststate asset
+    bool enabled = true;
+};
+
 enum class TrackKind {
     Midi,
     Audio
@@ -46,7 +57,25 @@ struct Track {
     // MIDI track fields (1 track = 1 MIDI CH + 1 InstrumentSlot)
     std::string midi_file;     // Relative path to external SMF (e.g. "assets/midi/song.mid")
     uint8_t midi_channel = 1;  // Fixed 1..16
-    std::string instrument_id; // References InstrumentSlot::id
+    std::string instrument_id; // References InstrumentSlot::id (primary)
+    // Additional layered instruments receiving the same MIDI channel
+    // (references InstrumentSlot::id; may be empty)
+    std::vector<std::string> instrument_ids_extra;
+    // Ordered effect insert chain applied after the instrument(s)
+    std::vector<FxSlot> fx_slots;
+
+    // Primary instrument plus extras (skips empties / duplicates of primary)
+    std::vector<std::string> allInstrumentIds() const {
+        std::vector<std::string> ids;
+        if (!instrument_id.empty()) ids.push_back(instrument_id);
+        for (const auto& e : instrument_ids_extra) {
+            if (e.empty() || e == instrument_id) continue;
+            bool dup = false;
+            for (const auto& x : ids) if (x == e) { dup = true; break; }
+            if (!dup) ids.push_back(e);
+        }
+        return ids;
+    }
 
     // Audio track fields (1 track = 1 external multichannel WAV/FLAC file)
     std::string audio_file;    // Relative path to external WAV/FLAC (e.g. "assets/audio/bed_5_1.flac")
@@ -66,6 +95,8 @@ struct MasterBusConfig {
     uint32_t channels = 2;
     uint32_t channel_mask = kMaskStereo;
     float volume_db = 0.0f;
+    // Ordered effect insert chain applied after mixdown, before master volume
+    std::vector<FxSlot> fx_slots;
 };
 
 struct Project {

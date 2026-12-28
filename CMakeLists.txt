@@ -83,6 +83,8 @@ if(ETHDAW_BUILD_GUI)
         src/ui/meter_widget.hpp
         src/ui/track_row_widget.cpp
         src/ui/track_row_widget.hpp
+        src/ui/fx_chain_dialog.cpp
+        src/ui/fx_chain_dialog.hpp
         src/ui/timeline_widget.cpp
         src/ui/timeline_widget.hpp
         src/ui/export_dialog.cpp

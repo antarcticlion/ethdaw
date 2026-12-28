@@ -42,6 +42,9 @@ public:
     WaveEditorWindow* openWaveEditor(const QString& track_id);
     // Native VST3 GUI priority with automatic Vst3ParamDialog fallback
     QWidget* openInstrumentEditor(const QString& track_id);
+    void openFxChainDialog(const std::string& track_id); // empty = master bus
+    Vst3EditorWindow* openFxEditor(const std::string& fx_id);
+    const FxSlot* findFxSlot(const std::string& fx_id) const;
     Vst3EditorWindow* openVst3NativeEditor(const QString& track_id);
     Vst3ParamDialog* openInstrumentDialog(const QString& track_id);
     Vst3ParamDialog* openInstrumentDialogByInstId(const QString& inst_id);

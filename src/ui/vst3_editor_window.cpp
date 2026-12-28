@@ -426,7 +426,9 @@ void Vst3EditorWindow::onSaveState() {
         if (!p.endsWith(".vststate", Qt::CaseInsensitive)) p += ".vststate";
         target = p.toStdString();
     }
-    Result r = engine_->saveInstrumentState(slot_.id, target);
+    Result r = engine_->hasFxInstance(slot_.id)
+                   ? engine_->saveFxState(slot_.id, target)
+                   : engine_->saveInstrumentState(slot_.id, target);
     if (!r) {
         QMessageBox::critical(this, "Save State Failed", QString::fromStdString(r.error));
     } else {
@@ -441,7 +443,9 @@ void Vst3EditorWindow::onLoadState() {
                                              QString::fromStdString(resolved_state_path_),
                                              "VST3 State (*.vststate);;All Files (*)");
     if (p.isEmpty()) return;
-    Result r = engine_->loadInstrumentState(slot_.id, p.toStdString());
+    Result r = engine_->hasFxInstance(slot_.id)
+                   ? engine_->loadFxState(slot_.id, p.toStdString())
+                   : engine_->loadInstrumentState(slot_.id, p.toStdString());
     if (!r) {
         QMessageBox::critical(this, "Load State Failed", QString::fromStdString(r.error));
     } else {

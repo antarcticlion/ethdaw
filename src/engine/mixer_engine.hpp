@@ -83,6 +83,18 @@ public:
     // Native GUI view hook (returns addRef'd IPlugView* or nullptr)
     vst3::IPlugView* createInstrumentPlugView(const std::string& instrument_id);
 
+    // FX insert slots (track chains + master chain), keyed by FxSlot::id
+    bool isFxVst3(const std::string& fx_id) const;
+    std::string fxDisplayName(const std::string& fx_id) const;
+    std::vector<InstrumentParamInfo> getFxParameters(const std::string& fx_id) const;
+    double getFxParameter(const std::string& fx_id, uint32_t param_id) const;
+    bool setFxParameter(const std::string& fx_id, uint32_t param_id, double norm_value);
+    std::string formatFxParameter(const std::string& fx_id, uint32_t param_id, double norm_value) const;
+    Result saveFxState(const std::string& fx_id, const std::string& state_path) const;
+    Result loadFxState(const std::string& fx_id, const std::string& state_path);
+    vst3::IPlugView* createFxPlugView(const std::string& fx_id);
+    bool hasFxInstance(const std::string& fx_id) const;
+
     // Real-time live MIDI input injection (virtual PC keyboard & hardware MIDI controllers)
     void setLiveMonitorTrack(const std::string& track_id);
     std::string liveMonitorTrack() const;
@@ -117,6 +129,12 @@ public:
     void setLoop(bool enabled, int64_t start_sample, int64_t end_sample);
 
     bool isPlaying() const { return playing_.load(std::memory_order_acquire); }
+    // When true (default), instrument/FX plugins keep processing while the
+    // transport is stopped so in-plugin auditions (e.g. Millefeuille
+    // AUDITION button) and release tails remain audible. SMF playback and
+    // audio tracks stay gated by the transport either way.
+    void setProcessWhileStopped(bool on) { process_while_stopped_.store(on, std::memory_order_release); }
+    bool processWhileStopped() const { return process_while_stopped_.load(std::memory_order_acquire); }
     int64_t playheadSample() const { return playhead_sample_.load(std::memory_order_acquire); }
     int64_t totalLengthSamples() const;
 
@@ -151,6 +169,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::string> load_warnings_;
     std::unordered_map<std::string, std::unique_ptr<IInstrument>> instruments_;
+    std::unordered_map<std::string, std::unique_ptr<IInstrument>> fx_instances_;
     std::unordered_map<std::string, RuntimeMidiTrack> midi_tracks_;
     std::unordered_map<std::string, RuntimeAudioTrack> audio_tracks_;
     // Last sample at which each track had a note-on (for meter attribution
@@ -159,6 +178,7 @@ private:
 
     AudioBuffer scratch_synth_;
     AudioBuffer scratch_audio_;
+    AudioBuffer scratch_fx_;
 
     // Per-block scratch (reused across blocks to avoid allocation in the
     // real-time path; only touched under mutex_)
@@ -181,6 +201,7 @@ private:
     int live_held_notes_ = 0;
 
     std::atomic<bool> playing_{false};
+    std::atomic<bool> process_while_stopped_{true};
     std::atomic<int64_t> playhead_sample_{0};
     std::atomic<bool> loop_enabled_{false};
     std::atomic<int64_t> loop_start_{0};

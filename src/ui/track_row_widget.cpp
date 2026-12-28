@@ -14,7 +14,8 @@ namespace ethdaw {
 TrackRowWidget::TrackRowWidget(const Track& track,
                                const std::vector<InstrumentSlot>& instruments,
                                QWidget* parent)
-    : QWidget(parent), track_id_(track.id) {
+    : QWidget(parent), track_id_(track.id), instruments_(instruments),
+      primary_inst_id_(track.instrument_id) {
     setFixedHeight(kRowHeight);
     setStyleSheet(
         "QWidget { background: #262A30; color: #E2E6EE; }"
@@ -27,13 +28,16 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     outer->setContentsMargins(0, 0, 4, 1);
     outer->setSpacing(6);
 
-    // Color accent bar
-    auto* color_bar = new QFrame(this);
-    color_bar->setFixedWidth(5);
+    // Color accent bar (drag vertically to reorder tracks)
+    color_bar_ = new QFrame(this);
+    color_bar_->setFixedWidth(9);
+    color_bar_->setCursor(Qt::SizeVerCursor);
+    color_bar_->setToolTip("ドラッグでトラックを並べ替え");
+    color_bar_->installEventFilter(this);
     QString accent = (track.kind == TrackKind::Midi) ? "#4A90E2" : "#2ECC71";
     if (!track.color_hex.empty()) accent = QString::fromStdString(track.color_hex);
-    color_bar->setStyleSheet("background: " + accent + ";");
-    outer->addWidget(color_bar);
+    color_bar_->setStyleSheet("background: " + accent + ";");
+    outer->addWidget(color_bar_);
 
     auto* body = new QVBoxLayout();
     body->setContentsMargins(2, 4, 2, 4);
@@ -55,7 +59,7 @@ TrackRowWidget::TrackRowWidget(const Track& track,
 
     auto* name_lbl = new QLabel(QString::fromStdString(track.name), this);
     name_lbl->setStyleSheet("font-weight: bold; font-size: 11px;");
-    name_lbl->setMinimumWidth(80);
+    name_lbl->setMinimumWidth(56);
     r1->addWidget(name_lbl, 1);
 
     mute_btn_ = new QPushButton("M", this);
@@ -96,7 +100,7 @@ TrackRowWidget::TrackRowWidget(const Track& track,
         ch_spin->setPrefix("CH");
         ch_spin->setRange(1, 16);
         ch_spin->setValue(track.midi_channel);
-        ch_spin->setFixedWidth(54);
+        ch_spin->setFixedWidth(50);
         r2->addWidget(ch_spin);
 
         auto* inst_combo = new QComboBox(this);
@@ -108,17 +112,38 @@ TrackRowWidget::TrackRowWidget(const Track& track,
             if (instruments[i].id == track.instrument_id) sel_idx = static_cast<int>(i);
         }
         inst_combo->setCurrentIndex(sel_idx);
+        inst_combo->setMinimumWidth(40);
         r2->addWidget(inst_combo, 1);
+
+        auto* add_inst_btn = new QPushButton("+", this);
+        add_inst_btn->setToolTip("楽器を追加（同じMIDIチャンネルにレイヤー）");
+        add_inst_btn->setFixedWidth(20);
+        r2->addWidget(add_inst_btn);
 
         auto* vst_btn = new QPushButton("VST", this);
         vst_btn->setToolTip("Open Instrument Parameters / .vststate");
-        vst_btn->setFixedWidth(34);
+        vst_btn->setFixedWidth(32);
         r2->addWidget(vst_btn);
 
         auto* ed_btn = new QPushButton("Edit", this);
         ed_btn->setToolTip("Open MIDI 3-View Editor (Piano Roll / Score / Event List)");
-        ed_btn->setFixedWidth(34);
+        ed_btn->setFixedWidth(32);
         r2->addWidget(ed_btn);
+
+        fx_btn_ = new QPushButton("FX", this);
+        fx_btn_->setToolTip("FXチェーン編集（インサートエフェクト）");
+        fx_btn_->setFixedWidth(42);
+        fx_btn_->setText(track.fx_slots.empty()
+                             ? QString("FX")
+                             : QString("FX(%1)").arg(static_cast<int>(track.fx_slots.size())));
+        r2->addWidget(fx_btn_);
+        connect(fx_btn_, &QPushButton::clicked, this, [this]() {
+            emit openFxChainRequested(QString::fromStdString(track_id_));
+        });
+        connect(add_inst_btn, &QPushButton::clicked, this, [this]() {
+            addExtraInstrumentRow(QString());
+            emitExtraInstrumentsChanged();
+        });
 
         connect(vst_btn, &QPushButton::clicked, this, [this]() {
             emit openInstrumentRequested(QString::fromStdString(track_id_));
@@ -142,6 +167,17 @@ TrackRowWidget::TrackRowWidget(const Track& track,
         file_lbl->setToolTip(QString::fromStdString(track.audio_file));
         r2->addWidget(file_lbl, 1);
 
+        fx_btn_ = new QPushButton("FX", this);
+        fx_btn_->setToolTip("FXチェーン編集（インサートエフェクト）");
+        fx_btn_->setFixedWidth(42);
+        fx_btn_->setText(track.fx_slots.empty()
+                             ? QString("FX")
+                             : QString("FX(%1)").arg(static_cast<int>(track.fx_slots.size())));
+        r2->addWidget(fx_btn_);
+        connect(fx_btn_, &QPushButton::clicked, this, [this]() {
+            emit openFxChainRequested(QString::fromStdString(track_id_));
+        });
+
         auto* ed_btn = new QPushButton("Wave", this);
         ed_btn->setToolTip("Open Wave Editor (Step 5)");
         ed_btn->setFixedWidth(40);
@@ -152,6 +188,18 @@ TrackRowWidget::TrackRowWidget(const Track& track,
         });
     }
     body->addLayout(r2);
+
+    if (track.kind == TrackKind::Midi) {
+        auto* extra_host = new QWidget(this);
+        extra_layout_ = new QVBoxLayout(extra_host);
+        extra_layout_->setContentsMargins(0, 0, 0, 0);
+        extra_layout_->setSpacing(3);
+        body->addWidget(extra_host);
+        for (const auto& eid : track.instrument_ids_extra) {
+            addExtraInstrumentRow(QString::fromStdString(eid));
+        }
+        refreshExtraHeight();
+    }
 
     // ---- Row 3: Volume slider + Pan X/Y + Live Peak Meter ----
     auto* r3 = new QHBoxLayout();
@@ -226,7 +274,104 @@ void TrackRowWidget::setMuteChecked(bool on) {
     mute_btn_->setChecked(on);
 }
 
+void TrackRowWidget::setFxCount(int n) {
+    if (fx_btn_) fx_btn_->setText(n > 0 ? QString("FX(%1)").arg(n) : QString("FX"));
+}
+
+void TrackRowWidget::refreshExtraHeight() {
+    setFixedHeight(kRowHeight + static_cast<int>(extra_combos_.size()) * 26);
+}
+
+void TrackRowWidget::emitExtraInstrumentsChanged() {
+    QStringList ids;
+    for (QComboBox* c : extra_combos_) {
+        if (c && c->currentIndex() >= 0) ids << c->itemData(c->currentIndex()).toString();
+    }
+    emit extraInstrumentsChanged(QString::fromStdString(track_id_), ids);
+}
+
+void TrackRowWidget::addExtraInstrumentRow(const QString& selected_id) {
+    if (!extra_layout_) return;
+    auto* row_w = new QWidget(this);
+    auto* hl = new QHBoxLayout(row_w);
+    hl->setContentsMargins(0, 0, 0, 0);
+    hl->setSpacing(4);
+    hl->addSpacing(58); // align under the primary instrument combo
+
+    auto* combo = new QComboBox(row_w);
+    for (const auto& inst : instruments_) {
+        QString label = QString::fromStdString(inst.name);
+        if (inst.type == InstrumentType::Vst3) label = "[VST3] " + label;
+        combo->addItem(label, QString::fromStdString(inst.id));
+    }
+    int sel = -1;
+    if (!selected_id.isEmpty()) {
+        sel = combo->findData(selected_id);
+    }
+    if (sel < 0) {
+        // Default: first instrument that is neither primary nor already added
+        for (int i = 0; i < combo->count(); ++i) {
+            const QString id = combo->itemData(i).toString();
+            if (id.toStdString() == primary_inst_id_) continue;
+            bool used = false;
+            for (QComboBox* c : extra_combos_) {
+                if (c && c->currentIndex() >= 0 && c->itemData(c->currentIndex()).toString() == id) used = true;
+            }
+            if (!used) { sel = i; break; }
+        }
+        if (sel < 0) sel = 0;
+    }
+    if (combo->count() > 0) combo->setCurrentIndex(sel);
+    hl->addWidget(combo, 1);
+
+    auto* rm_btn = new QPushButton("x", row_w);
+    rm_btn->setFixedSize(20, 20);
+    rm_btn->setToolTip("この楽器を外す");
+    hl->addWidget(rm_btn);
+
+    extra_layout_->addWidget(row_w);
+    extra_combos_.push_back(combo);
+    refreshExtraHeight();
+
+    connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { emitExtraInstrumentsChanged(); });
+    connect(rm_btn, &QPushButton::clicked, this, [this, combo, row_w]() {
+        extra_combos_.erase(std::remove(extra_combos_.begin(), extra_combos_.end(), combo),
+                            extra_combos_.end());
+        row_w->deleteLater();
+        refreshExtraHeight();
+        emitExtraInstrumentsChanged();
+    });
+}
+
 bool TrackRowWidget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == color_bar_) {
+        auto* me = static_cast<QMouseEvent*>(event);
+        auto globalY = [&me]() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            return static_cast<int>(me->globalPosition().y());
+#else
+            return me->globalPos().y();
+#endif
+        };
+        if (event->type() == QEvent::MouseButtonPress && me->button() == Qt::LeftButton) {
+            drag_press_global_y_ = globalY();
+            return true;
+        }
+        if (event->type() == QEvent::MouseButtonRelease && drag_press_global_y_ >= 0) {
+            const int dy = globalY() - drag_press_global_y_;
+            drag_press_global_y_ = -1;
+            const int h = qMax(10, height());
+            const int rows = static_cast<int>(std::round(static_cast<double>(dy) / static_cast<double>(h)));
+            if (rows != 0) {
+                emit trackReorderRequested(QString::fromStdString(track_id_), rows);
+            }
+            return true;
+        }
+        if (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress) {
+            return true; // swallow while dragging the color bar
+        }
+    }
     if (watched == solo_btn_ && event->type() == QEvent::MouseButtonPress) {
         auto* me = static_cast<QMouseEvent*>(event);
         if (me->button() == Qt::LeftButton &&

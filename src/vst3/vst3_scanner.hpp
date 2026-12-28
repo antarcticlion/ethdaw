@@ -17,6 +17,7 @@ struct Vst3PluginInfo {
     std::string category;       // e.g. "Audio Module Class"
     std::string sub_categories; // e.g. "Instrument|Synth"
     bool is_instrument = false;
+    bool is_fx = false; // subcategory contains the Fx token
 };
 
 class Vst3Scanner {
