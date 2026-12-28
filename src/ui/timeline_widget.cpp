@@ -55,8 +55,13 @@ void TimelineWidget::rebuildCache() {
             if (engine_->getMidiDocument(trk.id, doc)) {
                 double max_end = 0.0;
                 for (const auto& n : doc.notes) {
-                    double s0 = proj.conductor.tickToSeconds(n.start_tick);
-                    double s1 = proj.conductor.tickToSeconds(n.start_tick + n.duration_ticks);
+                    // Position notes with the SMF tempo map (doc conductor),
+                    // matching the engine's audio scheduling.
+                    const TempoMap& lane_map = !doc.conductor.tempos.empty()
+                                                   ? doc.conductor
+                                                   : proj.conductor;
+                    double s0 = lane_map.tickToSeconds(n.start_tick);
+                    double s1 = lane_map.tickToSeconds(n.start_tick + n.duration_ticks);
                     lane.midi_notes.push_back({s0, s1, n.pitch});
                     max_end = std::max(max_end, s1);
                 }

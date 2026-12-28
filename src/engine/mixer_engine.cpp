@@ -363,7 +363,11 @@ void MixerEngine::rebuildMidiTimelineLocked(RuntimeMidiTrack& rmt) {
     rmt.timeline.clear();
     rmt.timeline.reserve(rmt.document.events.size());
 
-    const TempoMap& tm = project_.conductor;
+    // Schedule with the SMF file's own tempo map (147 BPM etc.), not the
+    // project's default 120 BPM conductor.
+    const TempoMap& tm = !rmt.document.conductor.tempos.empty()
+                             ? rmt.document.conductor
+                             : project_.conductor;
     uint16_t doc_ppqn = (rmt.document.ppqn > 0) ? rmt.document.ppqn : project_.ppqn;
 
     for (const auto& ev : rmt.document.events) {
@@ -439,7 +443,7 @@ void MixerEngine::seekTick(int64_t tick) {
     int64_t sample = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        sample = project_.conductor.tickToSample(tick, project_.sample_rate);
+        sample = effectiveConductorLocked().tickToSample(tick, project_.sample_rate);
     }
     seekSample(sample);
 }
@@ -507,6 +511,19 @@ void MixerEngine::setAllInstrumentsOfflineLocked(bool offline) {
     }
 }
 
+TempoMap MixerEngine::effectiveConductor() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return effectiveConductorLocked();
+}
+
+const TempoMap& MixerEngine::effectiveConductorLocked() const {
+    for (const auto& kv : midi_tracks_) {
+        if (!kv.second.document.conductor.tempos.empty())
+            return kv.second.document.conductor;
+    }
+    return project_.conductor;
+}
+
 ProcessTransportInfo MixerEngine::computeTransportInfoLocked(int64_t sample_pos, bool playing) const {
     ProcessTransportInfo info;
     info.sample_pos = sample_pos;
@@ -515,14 +532,15 @@ ProcessTransportInfo MixerEngine::computeTransportInfoLocked(int64_t sample_pos,
     info.time_sig_num = 4;
     info.time_sig_den = 4;
 
+    const TempoMap& conductor = effectiveConductorLocked();
     if (project_.sample_rate > 0) {
         double sec = static_cast<double>(sample_pos) / static_cast<double>(project_.sample_rate);
-        int64_t tick = project_.conductor.secondsToTick(sec);
-        for (const auto& t : project_.conductor.tempos) {
+        int64_t tick = conductor.secondsToTick(sec);
+        for (const auto& t : conductor.tempos) {
             if (t.tick <= tick) info.tempo_bpm = t.bpm();
             else break;
         }
-        for (const auto& ts : project_.conductor.time_signatures) {
+        for (const auto& ts : conductor.time_signatures) {
             if (ts.tick <= tick) {
                 info.time_sig_num = ts.numerator;
                 info.time_sig_den = ts.denominator;

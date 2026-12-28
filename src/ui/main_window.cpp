@@ -1046,7 +1046,7 @@ void MainWindow::onUiTick() {
 
     const int64_t pos_for_time = disp_pos;
     double sec = (project_.sample_rate > 0) ? static_cast<double>(pos_for_time) / project_.sample_rate : 0.0;
-    int64_t cur_tick = project_.conductor.secondsToTick(sec);
+    int64_t cur_tick = engine_.effectiveConductor().secondsToTick(sec);
     for (auto& kv : midi_editors_) {
         if (kv.second) kv.second->setPlayheadTick(cur_tick);
     }

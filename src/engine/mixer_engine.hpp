@@ -110,6 +110,8 @@ public:
     void stop();
     void seekSample(int64_t sample_pos);
     void seekTick(int64_t tick);
+    // Effective playback conductor (SMF tempo map when loaded, else project)
+    TempoMap effectiveConductor() const;
     void setLoop(bool enabled, int64_t start_sample, int64_t end_sample);
 
     bool isPlaying() const { return playing_.load(std::memory_order_acquire); }
@@ -174,6 +176,9 @@ private:
     std::array<std::atomic<float>, 8> master_peaks_{};
 
     void rebuildMidiTimelineLocked(RuntimeMidiTrack& rmt);
+    // Conductor governing playback timing: the SMF tempo map of the loaded
+    // MIDI documents when present, otherwise the project conductor.
+    const TempoMap& effectiveConductorLocked() const;
     void resetAllInstrumentsLocked();
     void allNotesOffLocked();
     void setAllInstrumentsOfflineLocked(bool offline);
