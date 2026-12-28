@@ -107,7 +107,12 @@ void MainWindow::closeAllEditors() {
             disconnect(kv.second, &QObject::destroyed, this, nullptr);
             kv.second->detachView();
             kv.second->close();
-            kv.second->deleteLater();
+            // Delete synchronously (not deleteLater): callers reload the
+            // engine right after this, which frees the plugin instances.
+            // A lingering editor widget whose view/component pointers are
+            // already freed crashes on its next event (resize/paint/timer)
+            // when the user opens a panel again.
+            delete kv.second;
         }
     }
     vst3_editors_.clear();
@@ -1367,6 +1372,10 @@ QWidget* MainWindow::openInstrumentEditorByInstId(const QString& inst_id) {
 
 void MainWindow::reloadEngineAndUi() {
     closeAllEditors();
+    // Flush deferred deletions (MIDI/Wave editors) and any pending
+    // plugin messages while the old instances are still alive, before
+    // loadProject below frees them.
+    QCoreApplication::processEvents();
     bool was_running = audio_out_.isRunning();
     engine_.stop();
     if (was_running) audio_out_.stop();
