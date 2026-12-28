@@ -54,6 +54,9 @@ public:
     virtual void reset() = 0;
     virtual void allNotesOff() = 0;
     virtual void setPreset(int preset_index) { (void)preset_index; }
+    // "B<msb>/<lsb> P<n>: <patch name>" for a MIDI channel, or "" when the
+    // instrument cannot report it (host UIs show it per track).
+    virtual std::string channelBankPatchLabel(int channel) const { (void)channel; return ""; }
 
     // Parameter enumeration & control (implemented by Vst3Instrument; optional for BuiltinSynth)
     virtual std::vector<InstrumentParamInfo> getParameters() const { return {}; }

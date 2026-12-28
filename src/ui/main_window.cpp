@@ -1575,10 +1575,13 @@ void MainWindow::rebuildTrackListUi() {
                     }
                 }
             }
+            int solo_count = 0;
+            for (const auto& t : project_.tracks) if (t.solo) ++solo_count;
             for (TrackRowWidget* r : track_rows_) {
                 const Track* t = project_.findTrack(r->trackId());
                 if (!t) continue;
                 r->setSoloChecked(t->solo);
+                r->setSingleChecked(t->solo && solo_count == 1);
                 r->setMuteChecked(t->mute);
             }
         });
@@ -1806,6 +1809,16 @@ void MainWindow::onUiTick() {
         backend_label_->setText(QString::fromStdString(
             " Audio: " + audio_out_.activeBackendName() +
             (latency > 0 ? " (" + std::to_string(static_cast<int64_t>(lat_ms + 0.5)) + " ms)" : "") + " "));
+    }
+
+    // Periodically refresh per-track bank/patch labels (MIDI tracks).
+    if ((ui_tick_count_ % 10) == 0) {
+        for (TrackRowWidget* r : track_rows_) {
+            const Track* t = project_.findTrack(r->trackId());
+            if (!t || t->kind != TrackKind::Midi) continue;
+            r->setBankPatchText(QString::fromStdString(
+                engine_.instrumentChannelLabel(t->instrument_id, t->midi_channel)));
+        }
     }
 
     const int64_t pos_for_time = disp_pos;

@@ -46,6 +46,7 @@ public:
     double getParameterNormalized(uint32_t param_id) const override;
     bool setParameterNormalized(uint32_t param_id, double value_0_to_1) override;
     std::string formatParameterValue(uint32_t param_id, double value_0_to_1) const override;
+    std::string channelBankPatchLabel(int channel) const override;
 
     Result saveState(std::vector<uint8_t>& out_bytes) const override;
     Result loadState(const std::vector<uint8_t>& bytes) override;

@@ -62,6 +62,14 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     name_lbl->setMinimumWidth(56);
     r1->addWidget(name_lbl, 1);
 
+    if (track.kind == TrackKind::Midi) {
+        bank_patch_label_ = new QLabel(this);
+        bank_patch_label_->setMinimumWidth(0);
+        bank_patch_label_->setStyleSheet("color: #7FD4C1; font-size: 10px;");
+        bank_patch_label_->setToolTip("選択中のバンク / パッチ");
+        r1->addWidget(bank_patch_label_);
+    }
+
     mute_btn_ = new QPushButton("M", this);
     mute_btn_->setCheckable(true);
     mute_btn_->setChecked(track.mute);
@@ -83,6 +91,19 @@ TrackRowWidget::TrackRowWidget(const Track& track,
         "QPushButton:checked { background: #F0AD4E; color: #111; }"
     );
     r1->addWidget(solo_btn_);
+
+    single_btn_ = new QPushButton(QStringLiteral("\u25B61"), this);
+    single_btn_->setCheckable(true);
+    single_btn_->setToolTip("このトラックだけ再生（単体再生）");
+    single_btn_->setFixedSize(28, 20);
+    single_btn_->setStyleSheet(
+        "QPushButton { background: #363C46; font-weight: bold; }"
+        "QPushButton:checked { background: #3FA46A; color: white; }"
+    );
+    connect(single_btn_, &QPushButton::clicked, this, [this]() {
+        emit exclusiveSoloRequested(QString::fromStdString(track_id_));
+    });
+    r1->addWidget(single_btn_);
 
     auto* del_btn = new QPushButton("x", this);
     del_btn->setFixedSize(20, 20);
@@ -266,6 +287,18 @@ void TrackRowWidget::setSoloChecked(bool on) {
     if (!solo_btn_) return;
     const QSignalBlocker blocker(solo_btn_);
     solo_btn_->setChecked(on);
+}
+
+void TrackRowWidget::setSingleChecked(bool on) {
+    if (!single_btn_) return;
+    const QSignalBlocker blocker(single_btn_);
+    single_btn_->setChecked(on);
+}
+
+void TrackRowWidget::setBankPatchText(const QString& text) {
+    if (!bank_patch_label_ || text == bank_patch_cache_) return;
+    bank_patch_cache_ = text;
+    bank_patch_label_->setText(text);
 }
 
 void TrackRowWidget::setMuteChecked(bool on) {

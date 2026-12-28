@@ -1188,6 +1188,49 @@ void Vst3Instrument::processBlockFx(const std::vector<ScheduledMidiEvent>& event
     processBlockImpl(events, out_buffer, num_frames, &in_buffer);
 }
 
+namespace {
+
+// Mirror of surfgm::vst3::ISurfBankPatchQuery (separate IID so older
+// SurfGM builds fail QI cleanly instead of exposing a shorter vtable).
+class ISurfBankPatchQueryMirror : public FUnknown {
+public:
+    virtual tresult ETH_VST3_API getChannelPresetName(uint8_t ch, char* outBuf, uint32_t cap) const noexcept = 0;
+    virtual void ETH_VST3_API getChannelBankProgram(uint8_t ch, uint8_t* bankMsb, uint8_t* bankLsb, uint8_t* program) const noexcept = 0;
+};
+
+inline constexpr FUID kSurfBankPatchQueryIID{0x53555246u, 0x424E4B50u, 0x51A7C3D2u, 0x00000001u};
+
+} // namespace
+
+std::string Vst3Instrument::channelBankPatchLabel(int channel) const {
+    if (!loaded_ || !impl_ || !impl_->component || channel < 1 || channel > 16) return "";
+    void* obj = nullptr;
+    if (impl_->component->queryInterface(kSurfBankPatchQueryIID.data, &obj) != kResultOk || !obj) return "";
+    auto* insp = static_cast<ISurfBankPatchQueryMirror*>(obj);
+    const uint8_t ch = static_cast<uint8_t>(channel - 1);
+    char nameBuf[128]{};
+    uint8_t msb = 0, lsb = 0, prog = 0;
+    // Manual vtable dispatch (slots 3/4): a normal virtual call here was
+    // devirtualized by GCC into a pure-virtual trap, since the mirror
+    // interface has no concrete subclass in this translation unit.
+    void** vt = *reinterpret_cast<void***>(insp);
+    using PresetNameFn = tresult (*)(void*, uint8_t, char*, uint32_t);
+    using BankProgramFn = void (*)(void*, uint8_t, uint8_t*, uint8_t*, uint8_t*);
+    reinterpret_cast<PresetNameFn>(vt[3])(insp, ch, nameBuf, static_cast<uint32_t>(sizeof(nameBuf)));
+    reinterpret_cast<BankProgramFn>(vt[4])(insp, ch, &msb, &lsb, &prog);
+    insp->release();
+    nameBuf[sizeof(nameBuf) - 1] = '\0';
+    char buf[192];
+    if (msb == 0 && lsb == 0) {
+        std::snprintf(buf, sizeof(buf), "P%u: %s", static_cast<unsigned>(prog) + 1, nameBuf);
+    } else {
+        std::snprintf(buf, sizeof(buf), "B%u/%u P%u: %s",
+                      static_cast<unsigned>(msb), static_cast<unsigned>(lsb),
+                      static_cast<unsigned>(prog) + 1, nameBuf);
+    }
+    return buf;
+}
+
 vst3::IPlugView* Vst3Instrument::createPlugView() {
     if (!loaded_ || !impl_->controller) return nullptr;
     return impl_->controller->createView("editor");

@@ -240,6 +240,13 @@ std::string MixerEngine::instrumentDisplayName(const std::string& instrument_id)
     return "";
 }
 
+std::string MixerEngine::instrumentChannelLabel(const std::string& instrument_id, int channel) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = instruments_.find(instrument_id);
+    if (it == instruments_.end() || !it->second) return "";
+    return it->second->channelBankPatchLabel(channel);
+}
+
 std::vector<InstrumentParamInfo> MixerEngine::getInstrumentParameters(const std::string& instrument_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = instruments_.find(instrument_id);

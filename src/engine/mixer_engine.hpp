@@ -72,6 +72,7 @@ public:
     // Thread-safe instrument inspection, parameter editing & VST3 state persistence
     bool isInstrumentVst3(const std::string& instrument_id) const;
     std::string instrumentDisplayName(const std::string& instrument_id) const;
+    std::string instrumentChannelLabel(const std::string& instrument_id, int channel) const;
     std::vector<InstrumentParamInfo> getInstrumentParameters(const std::string& instrument_id) const;
     double getInstrumentParameter(const std::string& instrument_id, uint32_t param_id) const;
     bool setInstrumentParameter(const std::string& instrument_id, uint32_t param_id, double norm_value);

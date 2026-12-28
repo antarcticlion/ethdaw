@@ -28,6 +28,8 @@ public:
     std::string trackId() const { return track_id_; }
     MeterWidget* meter() const { return meter_; }
     void setSoloChecked(bool on);
+    void setSingleChecked(bool on);
+    void setBankPatchText(const QString& text);
     void setMuteChecked(bool on);
     void setFxCount(int n);
 
@@ -59,6 +61,9 @@ private:
     QSlider* pan_y_slider_ = nullptr;
     QPushButton* mute_btn_ = nullptr;
     QPushButton* solo_btn_ = nullptr;
+    QPushButton* single_btn_ = nullptr;
+    QLabel* bank_patch_label_ = nullptr;
+    QString bank_patch_cache_;
     QPushButton* fx_btn_ = nullptr;
     QWidget* color_bar_ = nullptr;
     QVBoxLayout* extra_layout_ = nullptr;
