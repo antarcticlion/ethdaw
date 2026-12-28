@@ -395,6 +395,9 @@ struct Vst3Instrument::Impl {
 
     HostEventList in_events;
     HostEventList out_events;
+    // F0-framed SysEx payloads for the block currently being translated
+    // (inner buffers stay valid while the outer vector reallocates)
+    std::vector<std::vector<uint8_t>> sysex_buffers;
     HostParameterChanges in_params;
     HostParameterChanges out_params;
 
@@ -931,6 +934,7 @@ void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
     }
 
     impl_->in_events.clear();
+    impl_->sysex_buffers.clear();
     impl_->out_events.clear();
     impl_->in_params.clear();
     impl_->out_params.clear();
@@ -1012,13 +1016,19 @@ void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
             ve.polyPressure.noteId = -1;
             impl_->in_events.addEvent(ve);
         } else if (m.kind == MidiEventKind::SysEx && !m.bytes.empty()) {
+            // Plugins expect F0...F7 framing; SMF payload lacks the F0 prefix.
+            std::vector<uint8_t> framed;
+            framed.reserve(m.bytes.size() + 1);
+            framed.push_back(0xF0u);
+            framed.insert(framed.end(), m.bytes.begin(), m.bytes.end());
+            impl_->sysex_buffers.push_back(std::move(framed));
             Event ve{};
             ve.busIndex = 0;
             ve.sampleOffset = offset;
             ve.type = Event::kDataEvent;
-            ve.data.size = static_cast<uint32>(m.bytes.size());
+            ve.data.size = static_cast<uint32>(impl_->sysex_buffers.back().size());
             ve.data.type = 0; // kMidiSysEx
-            ve.data.bytes = m.bytes.data();
+            ve.data.bytes = impl_->sysex_buffers.back().data();
             impl_->in_events.addEvent(ve);
         } else if (impl_->midi_mapping) {
             ParamID pid = 0;

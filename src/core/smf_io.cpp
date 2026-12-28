@@ -422,6 +422,12 @@ MidiDocument SmfIO::extractChannel(const SmfFile& smf, uint8_t channel_1_to_16) 
             if (ev.isChannelEvent() && ev.channel == ch0) {
                 doc.events.push_back(ev);
                 track_has_ch = true;
+            } else if (ch0 == 0 &&
+                       (ev.kind == MidiEventKind::SysEx ||
+                        ev.kind == MidiEventKind::SysExContinued)) {
+                // Device-global SysEx (GS/XG/GM mode resets and setups) rides
+                // along only in channel 1's document (avoid 16x duplication).
+                doc.events.push_back(ev);
             }
         }
         if (track_has_ch && doc.track_name.empty() && !trk.name.empty()) {
