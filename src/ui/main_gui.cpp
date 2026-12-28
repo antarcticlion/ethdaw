@@ -2,6 +2,7 @@
 #include "ui/main_window.hpp"
 
 #include <QApplication>
+#include <QIcon>
 #include <QPalette>
 #include <QPixmap>
 #include <QStyleFactory>
@@ -14,6 +15,14 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QString::fromUtf8(ethdaw::kAppDisplayName));
     app.setApplicationVersion(ethdaw::kAppVersion);
     app.setStyle(QStyleFactory::create("Fusion"));
+    {
+        QIcon app_icon;
+        for (int sz : {16, 32, 48, 64, 128, 256, 512}) {
+            app_icon.addPixmap(QPixmap(QStringLiteral(":/icons/ethdaw_%1.png").arg(sz)),
+                               QIcon::Normal, QIcon::Off);
+        }
+        app.setWindowIcon(app_icon);
+    }
 
     QPalette pal;
     pal.setColor(QPalette::Window, QColor(34, 38, 44));

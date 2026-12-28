@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ETHDAW_R1
+GenericName=Multichannel VST3 DAW
+Comment=Earth (ETHDAW_R1) Multichannel VST3 DAW
+Exec=ethdaw_gui %F
+TryExec=ethdaw_gui
+Icon=ethdaw
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Sequencer;
+MimeType=application/x-ethdaw-project;
+StartupWMClass=ethdaw_gui

@@ -1,5 +1,7 @@
 #include <windows.h>
 
+1 ICON "ethdaw.ico"
+
 1 RT_MANIFEST "ethdaw.manifest"
 
 VS_VERSION_INFO VERSIONINFO

@@ -11,6 +11,8 @@ InstallDir "$LOCALAPPDATA\Programs\ETHDAW_R1"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
+!define MUI_ICON "..\\resources\\ethdaw.ico"
+!define MUI_UNICON "..\\resources\\ethdaw.ico"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY

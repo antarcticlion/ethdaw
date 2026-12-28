@@ -77,6 +77,7 @@ if(ETHDAW_BUILD_GUI)
     endif()
 
     set(CMAKE_AUTOMOC ON)
+    set(CMAKE_AUTORCC ON)
     add_library(ethdaw_ui STATIC
         src/ui/meter_widget.cpp
         src/ui/meter_widget.hpp
@@ -119,9 +120,9 @@ if(ETHDAW_BUILD_GUI)
     endif()
 
     if(WIN32)
-        add_executable(ethdaw_gui WIN32 src/ui/main_gui.cpp resources/ethdaw.rc)
+        add_executable(ethdaw_gui WIN32 src/ui/main_gui.cpp resources/ethdaw.rc resources/icons.qrc)
     else()
-        add_executable(ethdaw_gui src/ui/main_gui.cpp)
+        add_executable(ethdaw_gui src/ui/main_gui.cpp resources/icons.qrc)
     endif()
     target_link_libraries(ethdaw_gui PRIVATE ethdaw_ui)
 endif()
