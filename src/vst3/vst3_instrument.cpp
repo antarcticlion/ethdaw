@@ -1041,6 +1041,16 @@ void Vst3Instrument::processBlock(const std::vector<ScheduledMidiEvent>& events,
                     impl_->in_params.addChange(pid, offset, norm);
                     if (impl_->controller) impl_->controller->setParamNormalized(pid, norm);
                 }
+            } else if (m.kind == MidiEventKind::ProgramChange) {
+                // Program changes reach IMidiMapping plugins as CtrlNumber 130
+                // (Steinberg convention; surfgm maps it to a PC parameter).
+                constexpr CtrlNumber kCtrlProgramChange = 130;
+                if (impl_->midi_mapping->getMidiControllerAssignment(
+                        0, ch, kCtrlProgramChange, pid) == kResultOk) {
+                    ParamValue norm = static_cast<double>(m.data1 & 0x7Fu) / 127.0;
+                    impl_->in_params.addChange(pid, offset, norm);
+                    if (impl_->controller) impl_->controller->setParamNormalized(pid, norm);
+                }
             }
         }
     }
