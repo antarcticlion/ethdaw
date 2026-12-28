@@ -45,6 +45,10 @@ public:
     std::string activeBackendName() const { return active_backend_name_; }
     uint32_t deviceChannels() const { return config_.device_channels; }
     uint64_t framesDelivered() const { return frames_delivered_.load(std::memory_order_acquire); }
+    // Frames already rendered by the engine but not yet audible (device/server
+    // buffering). UI cursors should lag the engine playhead by this amount so
+    // the cursor matches the sound actually heard.
+    uint64_t outputLatencyFrames() const { return output_latency_frames_.load(std::memory_order_acquire); }
 
     // Pulls one interleaved float block (device_channels * num_frames) from engine with real-time downmix.
     // Exposed publicly for deterministic callback verification in tests.
@@ -57,6 +61,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> frames_delivered_{0};
+    std::atomic<uint64_t> output_latency_frames_{0};
 
     AudioBuffer block_master_;
     std::vector<float> downmix_l_;

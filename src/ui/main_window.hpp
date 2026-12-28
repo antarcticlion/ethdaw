@@ -115,6 +115,7 @@ private:
     QAction* toggle_kbd_act_ = nullptr;
 
     QTimer* ui_timer_ = nullptr;
+    int ui_tick_count_ = 0;
 
     void setupMenus();
     void setupTransportBar();

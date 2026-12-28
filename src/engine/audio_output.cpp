@@ -129,6 +129,7 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
     downmix_l_.assign(config_.period_frames, 0.0f);
     downmix_r_.assign(config_.period_frames, 0.0f);
     frames_delivered_.store(0, std::memory_order_release);
+    output_latency_frames_.store(0, std::memory_order_release);
 
     // 1. miniaudio backend (preferred when third_party/miniaudio.h is available)
 #if defined(ETHDAW_HAS_MINIAUDIO)
@@ -174,12 +175,14 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
                                   const PaSampleSpec*, const void*, const PaBufferAttr*, int*);
         using FnPaWrite = int (*)(void*, const void*, size_t, int*);
         using FnPaFree = void (*)(void*);
+        using FnPaGetLatency = uint64_t (*)(void*, int*); // pa_usec_t
 
         void* h = dlopen("libpulse-simple.so.0", RTLD_LAZY);
         if (h) {
             auto p_new   = reinterpret_cast<FnPaNew>(dlsym(h, "pa_simple_new"));
             auto p_write = reinterpret_cast<FnPaWrite>(dlsym(h, "pa_simple_write"));
             auto p_free  = reinterpret_cast<FnPaFree>(dlsym(h, "pa_simple_free"));
+            auto p_latency = reinterpret_cast<FnPaGetLatency>(dlsym(h, "pa_simple_get_latency"));
             if (p_new && p_write && p_free) {
                 PaSampleSpec ss{};
                 ss.format = 5; // PA_SAMPLE_FLOAT32LE
@@ -188,11 +191,16 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
 
                 PaBufferAttr ba{};
                 uint32_t bytes_per_period = config_.period_frames * config_.device_channels * sizeof(float);
+                // Generous server buffer (8192 frames ~170 ms @48k) so bursty
+                // render load cannot starve playback and drag the tempo;
+                // the audible-position lag is compensated in the UI via
+                // pa_simple_get_latency (see outputLatencyFrames()).
+                uint32_t tlength_frames = std::max<uint32_t>(config_.period_frames * 4u, 8192u);
                 ba.maxlength = 0xFFFFFFFFu;
-                ba.tlength   = bytes_per_period * 4u;
+                ba.tlength   = tlength_frames * config_.device_channels * sizeof(float);
                 ba.prebuf    = 0xFFFFFFFFu;
                 ba.minreq    = bytes_per_period;
-                ba.fragsize  = 0xFFFFFFFFu;
+                ba.fragsize  = bytes_per_period;
 
                 int pa_err = 0;
                 // PA_STREAM_PLAYBACK = 1
@@ -202,14 +210,22 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
                     impl_->pa_conn = conn;
                     running_.store(true, std::memory_order_release);
                     active_backend_name_ = "PulseAudio (dlopen)";
-                    impl_->worker = std::thread([this, p_write, p_free]() {
+                    impl_->worker = std::thread([this, p_write, p_free, p_latency]() {
                         std::vector<float> inter(config_.period_frames * config_.device_channels, 0.0f);
                         int err = 0;
+                        uint64_t block_no = 0;
                         while (running_.load(std::memory_order_acquire)) {
                             pullInterleavedBlock(inter.data(), config_.period_frames);
                             if (p_write(impl_->pa_conn, inter.data(),
                                         inter.size() * sizeof(float), &err) < 0) {
                                 break;
+                            }
+                            if (p_latency && (block_no++ % 4u) == 0u) {
+                                const uint64_t usec = p_latency(impl_->pa_conn, &err);
+                                if (usec != UINT64_MAX && config_.sample_rate > 0) {
+                                    const uint64_t frames = usec * config_.sample_rate / 1000000ull;
+                                    output_latency_frames_.store(frames, std::memory_order_release);
+                                }
                             }
                         }
                         p_free(impl_->pa_conn);
@@ -233,6 +249,7 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
         using FnWriteI = long (*)(void*, const void*, unsigned long);
         using FnPrepare = int (*)(void*);
         using FnClose = int (*)(void*);
+        using FnDelay = int (*)(void*, long*);
 
         void* h = dlopen("libasound.so.2", RTLD_LAZY);
         if (h) {
@@ -241,6 +258,7 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
             auto f_wr   = reinterpret_cast<FnWriteI>(dlsym(h, "snd_pcm_writei"));
             auto f_prep = reinterpret_cast<FnPrepare>(dlsym(h, "snd_pcm_prepare"));
             auto f_cls  = reinterpret_cast<FnClose>(dlsym(h, "snd_pcm_close"));
+            auto f_delay = reinterpret_cast<FnDelay>(dlsym(h, "snd_pcm_delay"));
             if (f_open && f_set && f_wr && f_prep && f_cls) {
                 void* pcm = nullptr;
                 // SND_PCM_STREAM_PLAYBACK = 0
@@ -251,12 +269,19 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
                         impl_->alsa_pcm = pcm;
                         running_.store(true, std::memory_order_release);
                         active_backend_name_ = "ALSA (dlopen)";
-                        impl_->worker = std::thread([this, f_wr, f_prep, f_cls]() {
+                        impl_->worker = std::thread([this, f_wr, f_prep, f_cls, f_delay]() {
                             std::vector<float> inter(config_.period_frames * config_.device_channels, 0.0f);
+                            uint64_t block_no = 0;
                             while (running_.load(std::memory_order_acquire)) {
                                 pullInterleavedBlock(inter.data(), config_.period_frames);
                                 long r = f_wr(impl_->alsa_pcm, inter.data(), config_.period_frames);
                                 if (r < 0) f_prep(impl_->alsa_pcm);
+                                if (f_delay && (block_no++ % 4u) == 0u) {
+                                    long delay_frames = 0;
+                                    if (f_delay(impl_->alsa_pcm, &delay_frames) == 0 && delay_frames > 0)
+                                        output_latency_frames_.store(static_cast<uint64_t>(delay_frames),
+                                                                      std::memory_order_release);
+                                }
                             }
                             f_cls(impl_->alsa_pcm);
                             impl_->alsa_pcm = nullptr;

@@ -1012,10 +1012,40 @@ void MainWindow::onLoopToggled(bool on) {
 }
 
 void MainWindow::onUiTick() {
-    int64_t pos = engine_.playheadSample();
-    timeline_->setPlayheadSample(pos);
+    // Compensate for output buffering: the engine playhead counts samples handed
+    // to the device, which become audible outputLatencyFrames later. Showing
+    // the compensated position keeps cursor and actual sound in sync.
+    const int64_t pos = engine_.playheadSample();
+    const int64_t latency = static_cast<int64_t>(audio_out_.outputLatencyFrames());
+    const int64_t disp_pos = std::max<int64_t>(0, pos - latency);
+    timeline_->setPlayheadSample(disp_pos);
 
-    double sec = (project_.sample_rate > 0) ? static_cast<double>(pos) / project_.sample_rate : 0.0;
+    // Follow the playhead: keep it in view while playing by scrolling the
+    // timeline horizontally when it leaves the visible area.
+    if (engine_.isPlaying() && timeline_scroll_ && timeline_ && project_.sample_rate > 0) {
+        const double play_x = (static_cast<double>(disp_pos) / project_.sample_rate) *
+                              timeline_->pixelsPerSecond();
+        if (QScrollBar* hbar = timeline_scroll_->horizontalScrollBar()) {
+            const int view_w = timeline_scroll_->viewport()->width();
+            const int cur = hbar->value();
+            if (view_w > 0 && (play_x < cur || play_x > cur + view_w)) {
+                const int target = static_cast<int>(play_x - view_w * 0.15);
+                hbar->setValue(std::clamp(target, hbar->minimum(), hbar->maximum()));
+            }
+        }
+    }
+
+    // Periodically refresh the backend label with the measured output latency.
+    if ((++ui_tick_count_ % 30) == 0 && backend_label_ && audio_out_.isRunning()) {
+        const double lat_ms = (project_.sample_rate > 0)
+            ? (static_cast<double>(latency) * 1000.0 / project_.sample_rate) : 0.0;
+        backend_label_->setText(QString::fromStdString(
+            " Audio: " + audio_out_.activeBackendName() +
+            (latency > 0 ? " (" + std::to_string(static_cast<int64_t>(lat_ms + 0.5)) + " ms)" : "") + " "));
+    }
+
+    const int64_t pos_for_time = disp_pos;
+    double sec = (project_.sample_rate > 0) ? static_cast<double>(pos_for_time) / project_.sample_rate : 0.0;
     int64_t cur_tick = project_.conductor.secondsToTick(sec);
     for (auto& kv : midi_editors_) {
         if (kv.second) kv.second->setPlayheadTick(cur_tick);
@@ -1024,7 +1054,7 @@ void MainWindow::onUiTick() {
         if (kv.second) {
             int64_t offset = 0;
             if (const Track* t = project_.findTrack(kv.first)) offset = t->start_sample;
-            kv.second->setPlayheadFrame(pos - offset);
+            kv.second->setPlayheadFrame(disp_pos - offset);
         }
     }
 
@@ -1033,7 +1063,7 @@ void MainWindow::onUiTick() {
     time_label_->setText(QString("%1:%2  |  %3 smp")
                              .arg(mins, 2, 10, QChar('0'))
                              .arg(rem, 6, 'f', 3, QChar('0'))
-                             .arg(pos));
+                             .arg(disp_pos));
 
     for (size_t i = 0; i < track_rows_.size(); ++i) {
         float pk = engine_.getTrackPeak(i);

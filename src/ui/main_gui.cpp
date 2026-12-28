@@ -40,6 +40,7 @@ int main(int argc, char* argv[]) {
     QString vst_native_track_id;
     QString vst_native_screenshot_out;
     bool auto_play = false;
+    int screenshot_delay_ms = -1;
 
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
@@ -64,6 +65,8 @@ int main(int argc, char* argv[]) {
             vst_native_screenshot_out = args[++i];
         } else if (a == "--auto-play") {
             auto_play = true;
+        } else if (a == "--screenshot-delay-ms" && i + 1 < args.size()) {
+            screenshot_delay_ms = args[++i].toInt();
         } else if (!a.startsWith('-')) {
             proj_to_open = a;
         }
@@ -107,7 +110,9 @@ int main(int argc, char* argv[]) {
     if (!screenshot_out.isEmpty() || !midi_screenshot_out.isEmpty() ||
         !wave_screenshot_out.isEmpty() || !vst_screenshot_out.isEmpty() ||
         !vst_native_screenshot_out.isEmpty()) {
-        QTimer::singleShot(auto_play ? 3000 : 180, &app, [&]() {
+        const int shot_delay = (screenshot_delay_ms >= 0) ? screenshot_delay_ms
+                                                         : (auto_play ? 3000 : 180);
+        QTimer::singleShot(shot_delay, &app, [&]() {
             bool ok = true;
             if (!screenshot_out.isEmpty()) {
                 QPixmap pm = win.grab();
