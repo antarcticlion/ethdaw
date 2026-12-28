@@ -7,8 +7,6 @@
 #include <QPixmap>
 #include <QStyleFactory>
 #include <QTimer>
-#include <QScrollBar>
-#include <QScrollArea>
 #include <iostream>
 #include <string>
 
@@ -119,13 +117,6 @@ int main(int argc, char* argv[]) {
         });
     }
 
-    // TEMP-TEST (revert): scroll track view down to check pinned ruler
-    if (std::getenv("ETHDAW_TEST_SCROLL")) {
-        QTimer::singleShot(2000, &app, [&win]() {
-            auto areas = win.findChildren<QScrollArea*>();
-            if (areas.size() > 1) areas[1]->verticalScrollBar()->setValue(300);
-        });
-    }
 
     if (!screenshot_out.isEmpty() || !midi_screenshot_out.isEmpty() ||
         !wave_screenshot_out.isEmpty() || !vst_screenshot_out.isEmpty() ||
