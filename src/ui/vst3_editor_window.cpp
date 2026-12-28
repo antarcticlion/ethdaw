@@ -4,6 +4,7 @@
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -82,7 +83,12 @@ public:
         if (!owner_ || !view || !newSize) return vst3::kInvalidArgument;
         int w = std::max(1, static_cast<int>(newSize->right - newSize->left));
         int h = std::max(1, static_cast<int>(newSize->bottom - newSize->top));
-        owner_->handlePluginResizeRequest(w, h);
+        // Plugins may call from their own UI thread (e.g. SurfGM X11 loop);
+        // QWidget resizing must happen on the GUI thread.
+        QPointer<Vst3EditorWindow> guard = owner_;
+        QMetaObject::invokeMethod(owner_, [guard, w, h]() {
+            if (guard) guard->handlePluginResizeRequest(w, h);
+        }, Qt::QueuedConnection);
         return vst3::kResultOk;
     }
 
