@@ -1173,7 +1173,11 @@ void MainWindow::refreshMidiInputPorts() {
 Vst3EditorWindow* MainWindow::openVst3NativeEditor(const QString& track_id) {
     Track* trk = project_.findTrack(track_id.toStdString());
     if (!trk || trk->kind != TrackKind::Midi) return nullptr;
-    const InstrumentSlot* slot = project_.findInstrument(trk->instrument_id);
+    return openVst3NativeEditorByInstId(QString::fromStdString(trk->instrument_id));
+}
+
+Vst3EditorWindow* MainWindow::openVst3NativeEditorByInstId(const QString& inst_id) {
+    const InstrumentSlot* slot = project_.findInstrument(inst_id.toStdString());
     if (!slot || !engine_.isInstrumentVst3(slot->id)) return nullptr;
 
     auto eit = vst3_editors_.find(slot->id);
@@ -1344,15 +1348,21 @@ void MainWindow::openFxChainDialog(const std::string& track_id) {
 }
 
 QWidget* MainWindow::openInstrumentEditor(const QString& track_id) {
+    Track* trk = project_.findTrack(track_id.toStdString());
+    if (!trk) return nullptr;
+    return openInstrumentEditorByInstId(QString::fromStdString(trk->instrument_id));
+}
+
+QWidget* MainWindow::openInstrumentEditorByInstId(const QString& inst_id) {
     // Ensure the audio device is running so in-plugin auditions are audible
     // even while the transport is stopped.
     startAudioDeviceIfNeeded();
     // 1. Prefer native VST3 IPlugView GUI when available
-    if (Vst3EditorWindow* native_win = openVst3NativeEditor(track_id)) {
+    if (Vst3EditorWindow* native_win = openVst3NativeEditorByInstId(inst_id)) {
         return native_win;
     }
     // 2. Graceful fallback to generic parameter & .vststate dialog
-    return openInstrumentDialog(track_id);
+    return openInstrumentDialogByInstId(inst_id);
 }
 
 void MainWindow::reloadEngineAndUi() {
@@ -1492,14 +1502,10 @@ void MainWindow::onPluginPanelToggled(const std::string& inst_id, bool on) {
             eit->second->activateWindow();
             return;
         }
-        // Open via the first MIDI track routed to this instrument slot
-        for (const auto& trk : project_.tracks) {
-            if (trk.kind == TrackKind::Midi && trk.instrument_id == inst_id) {
-                openInstrumentEditor(QString::fromStdString(trk.id));
-                return;
-            }
-        }
-        // No track uses this slot: uncheck (nothing to show)
+        // Open this instrument's editor directly (also works when the
+        // slot is an extra instrument on a track, not the primary one)
+        if (openInstrumentEditorByInstId(QString::fromStdString(inst_id))) return;
+        // Nothing to show: uncheck
         auto bit = plugin_toggle_btns_.find(inst_id);
         if (bit != plugin_toggle_btns_.end() && bit->second) bit->second->setChecked(false);
     } else {
@@ -1588,6 +1594,9 @@ void MainWindow::rebuildTrackListUi() {
         });
         connect(row, &TrackRowWidget::openInstrumentRequested, this, [this](const QString& id) {
             openInstrumentEditor(id);
+        });
+        connect(row, &TrackRowWidget::openInstrumentByIdRequested, this, [this](const QString& iid) {
+            openInstrumentEditorByInstId(iid);
         });
         connect(row, &TrackRowWidget::removeTrackRequested, this, [this](const QString& id) {
             std::string sid = id.toStdString();

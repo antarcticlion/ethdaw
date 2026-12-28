@@ -324,6 +324,20 @@ void TrackRowWidget::addExtraInstrumentRow(const QString& selected_id) {
     if (combo->count() > 0) combo->setCurrentIndex(sel);
     hl->addWidget(combo, 1);
 
+    auto* ep_btn = new QPushButton("EP", row_w);
+    ep_btn->setFixedSize(28, 20);
+    ep_btn->setToolTip("この楽器のパネルを開く");
+    ep_btn->setStyleSheet(
+        "QPushButton { background: #232A33; color: #C7D0DC; border: 1px solid #3A4552; "
+        "border-radius: 3px; font-size: 10px; }"
+        "QPushButton:hover { background: #2E3A47; }");
+    connect(ep_btn, &QPushButton::clicked, this, [this, combo]() {
+        if (combo->currentIndex() >= 0) {
+            emit openInstrumentByIdRequested(combo->itemData(combo->currentIndex()).toString());
+        }
+    });
+    hl->addWidget(ep_btn);
+
     auto* rm_btn = new QPushButton("x", row_w);
     rm_btn->setFixedSize(20, 20);
     rm_btn->setToolTip("この楽器を外す");

@@ -41,6 +41,7 @@ signals:
     void instrumentChanged(const QString& track_id, const QString& inst_id);
     void openEditorRequested(const QString& track_id, const QString& editor_kind);
     void openInstrumentRequested(const QString& track_id);
+    void openInstrumentByIdRequested(const QString& inst_id);
     void removeTrackRequested(const QString& track_id);
     void extraInstrumentsChanged(const QString& track_id, const QStringList& inst_ids);
     void openFxChainRequested(const QString& track_id);
