@@ -371,7 +371,9 @@ void MixerEngine::rebuildMidiTimelineLocked(RuntimeMidiTrack& rmt) {
     uint16_t doc_ppqn = (rmt.document.ppqn > 0) ? rmt.document.ppqn : project_.ppqn;
 
     for (const auto& ev : rmt.document.events) {
-        if (!ev.isChannelEvent()) continue;
+        if (!ev.isChannelEvent() &&
+            ev.kind != MidiEventKind::SysEx && ev.kind != MidiEventKind::SysExContinued)
+            continue;
         int64_t mapped_tick = (doc_ppqn == tm.ppqn)
                                   ? ev.tick
                                   : ((ev.tick * tm.ppqn + doc_ppqn / 2) / doc_ppqn);
