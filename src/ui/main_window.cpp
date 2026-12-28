@@ -44,6 +44,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     ui_timer_->setInterval(50); // 20 Hz playhead & peak meter refresh (enough for meters; halves XWayland repaint load)
     connect(ui_timer_, &QTimer::timeout, this, &MainWindow::onUiTick);
     ui_timer_->start();
+
+    // Deferred startup scan: register installed VST3 instruments (incl.
+    // SurfGM) as slots so they show up in track instrument selectors
+    // without requiring a manual scan from the menu.
+    QTimer::singleShot(1500, this, [this]() {
+        auto found = Vst3Scanner::scanDefaultPaths(true);
+        if (!found.empty()) registerVst3Plugins(found);
+    });
 }
 
 MainWindow::~MainWindow() {
@@ -462,10 +470,16 @@ bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
         return false;
     }
 
+    // Song title: first non-empty SMF track name (conductor track carries it).
+    std::string smf_title;
+    for (const auto& tr : smf.tracks) {
+        if (!tr.name.empty()) { smf_title = tr.name; break; }
+    }
+
     if (!append) {
         engine_.stop();
         Project fresh;
-        fresh.name = QFileInfo(smf_path).baseName().toStdString();
+        fresh.name = smf_title.empty() ? QFileInfo(smf_path).baseName().toStdString() : smf_title;
         fresh.sample_rate = 48000;
         fresh.ppqn = smf.ppqn;
         fresh.master_bus = {ChannelLayout::Stereo, 2, kMaskStereo, 0.0f};
@@ -473,6 +487,8 @@ bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
         fresh.conductor.ensureDefaults();
         project_ = std::move(fresh);
         current_project_path_.clear();
+    } else if (project_.name == "Untitled" && !smf_title.empty()) {
+        project_.name = smf_title;
     }
 
     // Instrument slot: reuse the first existing one (append), otherwise
