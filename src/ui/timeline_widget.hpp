@@ -21,6 +21,9 @@ public:
     void setEngine(MixerEngine* engine);
     void rebuildCache();
     void setPlayheadSample(int64_t sample);
+    // Vertical scroll offset of the enclosing QScrollArea; the ruler is
+    // painted pinned to the viewport top instead of scrolling away.
+    void setVerticalScrollOffset(int px);
     void setPixelsPerSecond(double pps);
     double pixelsPerSecond() const { return pixels_per_sec_; }
 
@@ -55,6 +58,7 @@ private:
     TempoMap conductor_; // cached at rebuildCache() for bar/beat grid drawing
     int64_t playhead_sample_ = 0;
     double pixels_per_sec_ = 120.0;
+    int v_scroll_offset_ = 0;
     std::vector<TrackLaneCache> lanes_;
 
     void seekAtX(int x);

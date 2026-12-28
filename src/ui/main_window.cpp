@@ -313,6 +313,8 @@ void MainWindow::setupCentralWorkspace() {
             timeline_scroll_->verticalScrollBar(), &QScrollBar::setValue);
     connect(timeline_scroll_->verticalScrollBar(), &QScrollBar::valueChanged,
             track_scroll_->verticalScrollBar(), &QScrollBar::setValue);
+    connect(timeline_scroll_->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, [this](int v) { timeline_->setVerticalScrollOffset(v); });
     connect(timeline_, &TimelineWidget::seekRequested, this, [this](int64_t sample) {
         engine_.seekSample(sample);
     });

@@ -33,6 +33,13 @@ void TimelineWidget::setPlayheadSample(int64_t sample) {
     if (old_x < 0 && new_x < 0) update();
 }
 
+void TimelineWidget::setVerticalScrollOffset(int px) {
+    px = std::max(0, px);
+    if (v_scroll_offset_ == px) return;
+    v_scroll_offset_ = px;
+    update();
+}
+
 void TimelineWidget::setPixelsPerSecond(double pps) {
     pixels_per_sec_ = std::clamp(pps, 20.0, 600.0);
     updateContentSize();
@@ -139,33 +146,7 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
     const QRect vis = event ? event->rect() : rect();
     p.fillRect(vis, QColor(28, 31, 36));
 
-    // ---- 1. Top Ruler ----
-    p.fillRect(0, 0, width(), kRulerHeight, QColor(36, 40, 48));
-    p.setPen(QColor(70, 76, 88));
-    p.drawLine(0, kRulerHeight - 1, width(), kRulerHeight - 1);
-
-    double sec_step = (pixels_per_sec_ >= 80.0) ? 0.5 : 1.0;
-    QFont rf = font();
-    rf.setPointSize(8);
-    p.setFont(rf);
-
-    // Ruler rows: seconds (bottom row, labels every 10 s) here; bar numbers
-    // (top row) are drawn with the musical grid below. Full-height lane
-    // lines are the bar/beat grid.
-    p.setPen(QColor(52, 58, 68));
-    p.drawLine(0, 21, width(), 21);
-    const double s_begin = std::max(0.0, std::floor((vis.x() / pixels_per_sec_) / sec_step) * sec_step);
-    for (double s = s_begin; s * pixels_per_sec_ < vis.right() + 1; s += sec_step) {
-        int x = static_cast<int>(std::round(s * pixels_per_sec_));
-        bool major = (std::fabs(s - std::round(s)) < 1e-4);
-        p.setPen(QColor(150, 158, 170));
-        p.drawLine(x, major ? 24 : 33, x, kRulerHeight - 1);
-        if (major && std::fmod(s, 5.0) < 1e-4) {
-            p.drawText(x + 3, 36, QString::number(s, 'f', 0) + "s");
-        }
-    }
-
-    // ---- 2. Track Lanes ----
+    // ---- 1. Track Lanes ----
     for (size_t i = 0; i < lanes_.size(); ++i) {
         int y0 = kRulerHeight + static_cast<int>(i) * TrackRowWidget::kRowHeight;
         int rh = TrackRowWidget::kRowHeight;
@@ -225,6 +206,7 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
     }
 
     // ---- 2b. Bar/beat grid (musical positions from the tempo map) ----
+    std::vector<std::pair<int, int>> bar_numbers;
     if (engine_ && !conductor_.time_signatures.empty() && pixels_per_sec_ > 0) {
         const double sec1 = static_cast<double>(vis.right() + 1) / pixels_per_sec_;
         const int64_t ppqn = std::max<int64_t>(1, conductor_.ppqn);
@@ -248,20 +230,54 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
                     if (x >= vis.x() && x <= vis.right())
                         p.drawLine(x, kRulerHeight, x, height());
                 }
-                // Bar line (stronger) + bar number in the top ruler. The
-                // number must be redrawn whenever its glyphs intersect the
-                // exposed rect, even if the bar line itself is just outside
-                // it (playhead column repaints would otherwise eat digits).
-                const QString num = QString::number(bar_num);
-                const int tw = p.fontMetrics().horizontalAdvance(num);
-                if (bx + 3 > vis.right() || bx + 3 + tw < vis.x()) continue;
+                // Bar line (stronger). Bar numbers are collected here and
+                // drawn in the pinned ruler overlay below (at the viewport
+                // top strip), not at fixed widget y.
                 if (bx >= vis.x() && bx <= vis.right()) {
                     p.setPen(QColor(105, 116, 132));
                     p.drawLine(bx, kRulerHeight, bx, height());
                 }
-                p.setPen(QColor(190, 200, 215));
-                p.drawText(bx + 3, 14, num);
+                bar_numbers.push_back({bx, bar_num});
             }
+        }
+    }
+
+    // ---- 2c. Pinned ruler overlay (fixed to the viewport top, aligned
+    // with the MIX TRACK VIEW header; does not scroll with the lanes) ----
+    {
+        const int ry = v_scroll_offset_;
+        p.fillRect(0, ry, width(), kRulerHeight, QColor(36, 40, 48));
+        p.setPen(QColor(70, 76, 88));
+        p.drawLine(0, ry + kRulerHeight - 1, width(), ry + kRulerHeight - 1);
+
+        double sec_step = (pixels_per_sec_ >= 80.0) ? 0.5 : 1.0;
+        QFont rf = font();
+        rf.setPointSize(8);
+        p.setFont(rf);
+
+        // Seconds row (bottom strip row): ticks + labels every 5 s.
+        p.setPen(QColor(52, 58, 68));
+        p.drawLine(0, ry + 21, width(), ry + 21);
+        const double s_begin = std::max(0.0, std::floor((vis.x() / pixels_per_sec_) / sec_step) * sec_step);
+        for (double s = s_begin; s * pixels_per_sec_ < vis.right() + 1; s += sec_step) {
+            int x = static_cast<int>(std::round(s * pixels_per_sec_));
+            bool major = (std::fabs(s - std::round(s)) < 1e-4);
+            p.setPen(QColor(150, 158, 170));
+            p.drawLine(x, ry + (major ? 24 : 33), x, ry + kRulerHeight - 1);
+            if (major && std::fmod(s, 5.0) < 1e-4) {
+                p.drawText(x + 3, ry + 36, QString::number(s, 'f', 0) + "s");
+            }
+        }
+
+        // Bar numbers (top strip row). Redrawn whenever their glyphs
+        // intersect the exposed rect, even if the bar line itself is just
+        // outside it (playhead column repaints would otherwise eat digits).
+        p.setPen(QColor(190, 200, 215));
+        for (const auto& [bx, bar_num] : bar_numbers) {
+            const QString num = QString::number(bar_num);
+            const int tw = p.fontMetrics().horizontalAdvance(num);
+            if (bx + 3 > vis.right() || bx + 3 + tw < vis.x()) continue;
+            p.drawText(bx + 3, ry + 14, num);
         }
     }
 
