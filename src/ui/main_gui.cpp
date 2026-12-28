@@ -37,7 +37,7 @@ int main(int argc, char* argv[]) {
     QString wave_screenshot_out;
     QString vst_track_id;
     QString vst_screenshot_out;
-    QString vst_native_track_id;
+    QStringList vst_native_track_ids;
     QString vst_native_screenshot_out;
     bool auto_play = false;
     int screenshot_delay_ms = -1;
@@ -60,7 +60,7 @@ int main(int argc, char* argv[]) {
         } else if (a == "--vst-screenshot" && i + 1 < args.size()) {
             vst_screenshot_out = args[++i];
         } else if (a == "--open-vst-native" && i + 1 < args.size()) {
-            vst_native_track_id = args[++i];
+            vst_native_track_ids << args[++i];
         } else if (a == "--vst-native-screenshot" && i + 1 < args.size()) {
             vst_native_screenshot_out = args[++i];
         } else if (a == "--auto-play") {
@@ -91,8 +91,9 @@ int main(int argc, char* argv[]) {
         vst_dlg = win.openInstrumentDialog(vst_track_id);
     }
     QWidget* vst_native_win = nullptr;
-    if (!vst_native_track_id.isEmpty()) {
-        vst_native_win = win.openInstrumentEditor(vst_native_track_id);
+    for (const QString& tid : vst_native_track_ids) {
+        QWidget* w = win.openInstrumentEditor(tid);
+        if (!vst_native_win) vst_native_win = w;
     }
 
     if (auto_play) {
