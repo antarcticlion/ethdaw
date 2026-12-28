@@ -593,6 +593,10 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
     };
     std::map<std::string, SlotGroup> slot_groups;
 
+    // Tracks that actually contributed audible events this block (for meters:
+    // tracks sharing one instrument slot must each light up on their own notes)
+    std::vector<char> contributed(project_.tracks.size(), 0);
+
     for (size_t i = 0; i < project_.tracks.size(); ++i) {
         const Track& trk = project_.tracks[i];
         if (trk.kind != TrackKind::Midi) continue;
@@ -616,6 +620,10 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
                     se.sample_offset = static_cast<uint32_t>(it->sample - block_start);
                     se.event = it->event;
                     group.events.push_back(se);
+                    if (audible && it->event.kind == MidiEventKind::NoteOn && it->event.data2 > 0) {
+                        contributed[i] = 1;
+                        track_last_note_sample_[i] = it->sample;
+                    }
                 }
             }
         }
@@ -679,9 +687,23 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         pp.lfe_send_db = routing_trk->lfe_send_db;
 
         float pk = SurroundPanner::mixIntoBus(scratch_synth_, num_frames, master_out, pp);
-        if (meter_idx < kMaxMeterTracks) {
-            storeAtomicMax(track_peaks_[meter_idx], pk);
+        // Attribute the (shared-slot) peak to every track that contributed
+        // notes recently (still sounding), so each channel row meters its
+        // own activity instead of everything landing on the first track.
+        const int64_t fresh_window = project_.sample_rate / 4; // 250 ms
+        for (size_t idx : group.track_indices) {
+            bool active = idx < contributed.size() && contributed[idx];
+            if (!active) {
+                auto ln = track_last_note_sample_.find(idx);
+                active = ln != track_last_note_sample_.end() &&
+                         block_start - ln->second >= 0 &&
+                         block_start - ln->second <= fresh_window;
+            }
+            if (active && idx < kMaxMeterTracks) {
+                storeAtomicMax(track_peaks_[idx], pk);
+            }
         }
+        (void)meter_idx;
     }
 
     // 2. Render Waveform (Audio) tracks and mix into master bus (only when transport is running)

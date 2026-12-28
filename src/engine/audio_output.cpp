@@ -191,11 +191,12 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
 
                 PaBufferAttr ba{};
                 uint32_t bytes_per_period = config_.period_frames * config_.device_channels * sizeof(float);
-                // Generous server buffer (8192 frames ~170 ms @48k) so bursty
-                // render load cannot starve playback and drag the tempo;
-                // the audible-position lag is compensated in the UI via
+                // Modest server buffer (2048 frames ~43 ms @48k); the worker
+                // additionally paces pulls by wall clock (below) so audio can
+                // never pile up seconds-deep in downstream sink queues.
+                // Remaining lag is compensated in the UI via
                 // pa_simple_get_latency (see outputLatencyFrames()).
-                uint32_t tlength_frames = std::max<uint32_t>(config_.period_frames * 4u, 8192u);
+                uint32_t tlength_frames = std::max<uint32_t>(config_.period_frames * 4u, 2048u);
                 ba.maxlength = 0xFFFFFFFFu;
                 ba.tlength   = tlength_frames * config_.device_channels * sizeof(float);
                 ba.prebuf    = 0xFFFFFFFFu;
@@ -214,6 +215,16 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
                         std::vector<float> inter(config_.period_frames * config_.device_channels, 0.0f);
                         int err = 0;
                         uint64_t block_no = 0;
+                        // Realtime pacing: pull/render one block per period by
+                        // wall clock. Some sinks (e.g. WSLg RDPSink) accept
+                        // audio into deep queues without blocking, so an
+                        // unpaced worker renders ahead at CPU pace and the
+                        // audible lag grows by seconds. Never burst to catch
+                        // up when behind; reset the deadline instead.
+                        const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(static_cast<double>(config_.period_frames) /
+                                                          static_cast<double>(config_.sample_rate)));
+                        auto deadline = std::chrono::steady_clock::now() + period;
                         while (running_.load(std::memory_order_acquire)) {
                             pullInterleavedBlock(inter.data(), config_.period_frames);
                             if (p_write(impl_->pa_conn, inter.data(),
@@ -226,6 +237,13 @@ Result AudioOutputDevice::start(MixerEngine* engine, const AudioOutputConfig& cf
                                     const uint64_t frames = usec * config_.sample_rate / 1000000ull;
                                     output_latency_frames_.store(frames, std::memory_order_release);
                                 }
+                            }
+                            deadline += period;
+                            const auto now = std::chrono::steady_clock::now();
+                            if (deadline > now) {
+                                std::this_thread::sleep_until(deadline);
+                            } else if (now > deadline + period) {
+                                deadline = now + period; // behind: reset, never burst
                             }
                         }
                         p_free(impl_->pa_conn);

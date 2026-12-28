@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -151,6 +152,9 @@ private:
     std::unordered_map<std::string, std::unique_ptr<IInstrument>> instruments_;
     std::unordered_map<std::string, RuntimeMidiTrack> midi_tracks_;
     std::unordered_map<std::string, RuntimeAudioTrack> audio_tracks_;
+    // Last sample at which each track had a note-on (for meter attribution
+    // to tracks whose notes are still sounding, incl. between note-ons)
+    std::map<size_t, int64_t> track_last_note_sample_;
 
     AudioBuffer scratch_synth_;
     AudioBuffer scratch_audio_;
