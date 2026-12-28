@@ -179,7 +179,10 @@ Result Vst3Scanner::scanBundle(const std::string& bundle_or_binary_path,
     std::wstring wbin = wideFromUtf8(bin);
     HMODULE mod = LoadLibraryExW(wbin.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!mod) mod = LoadLibraryW(wbin.c_str());
-    if (!mod) return Result::fail("LoadLibraryW failed for: " + bin);
+    if (!mod) {
+        return Result::fail("LoadLibraryW failed (GLE=" +
+                            std::to_string(static_cast<unsigned long>(GetLastError())) + ") for: " + bin);
+    }
     auto fn_init = reinterpret_cast<vst3::FnInitDll>(GetProcAddress(mod, "InitDll"));
     auto fn_exit = reinterpret_cast<vst3::FnExitDll>(GetProcAddress(mod, "ExitDll"));
     auto fn_get_factory = reinterpret_cast<vst3::FnGetPluginFactory>(GetProcAddress(mod, "GetPluginFactory"));
@@ -272,7 +275,8 @@ Result Vst3Scanner::scanBundle(const std::string& bundle_or_binary_path,
     return Result::success();
 }
 
-std::vector<Vst3PluginInfo> Vst3Scanner::scanDirectory(const std::string& dir_path, bool instruments_only) {
+std::vector<Vst3PluginInfo> Vst3Scanner::scanDirectory(const std::string& dir_path, bool instruments_only,
+                                                       std::vector<std::string>* errors) {
     std::vector<Vst3PluginInfo> results;
     std::error_code ec;
     fs::path root = fsPathFromUtf8(dir_path);
@@ -288,22 +292,26 @@ std::vector<Vst3PluginInfo> Vst3Scanner::scanDirectory(const std::string& dir_pa
                 it.disable_recursion_pending();
             }
             std::vector<Vst3PluginInfo> found;
-            if (scanBundle(utf8FromFsPath(p), found).ok) {
+            Result sr = scanBundle(utf8FromFsPath(p), found);
+            if (sr.ok) {
                 for (auto& pi : found) {
                     if (!instruments_only || pi.is_instrument) {
                         results.push_back(std::move(pi));
                     }
                 }
+            } else if (errors) {
+                errors->push_back(utf8FromFsPath(p) + ": " + sr.error);
             }
         }
     }
     return results;
 }
 
-std::vector<Vst3PluginInfo> Vst3Scanner::scanDefaultPaths(bool instruments_only) {
+std::vector<Vst3PluginInfo> Vst3Scanner::scanDefaultPaths(bool instruments_only,
+                                                          std::vector<std::string>* errors) {
     std::vector<Vst3PluginInfo> all;
     for (const auto& dir : defaultSearchPaths()) {
-        auto part = scanDirectory(dir, instruments_only);
+        auto part = scanDirectory(dir, instruments_only, errors);
         all.insert(all.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
     }
     return all;

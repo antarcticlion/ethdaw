@@ -51,7 +51,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // SurfGM) as slots so they show up in track instrument selectors
     // without requiring a manual scan from the menu.
     QTimer::singleShot(1500, this, [this]() {
-        auto found = Vst3Scanner::scanDefaultPaths(true);
+        std::vector<std::string> scan_errors;
+        auto found = Vst3Scanner::scanDefaultPaths(true, &scan_errors);
+        if (!scan_errors.empty()) {
+            statusBar()->showMessage(
+                QString("VST3 scan: %1 failed (first: %2)")
+                    .arg(static_cast<int>(scan_errors.size()))
+                    .arg(QString::fromStdString(scan_errors.front())), 12000);
+        }
         if (!found.empty()) registerVst3Plugins(found);
     });
 }
@@ -444,7 +451,14 @@ bool MainWindow::openProjectFile(const QString& ethdaw_path) {
     // that moment; re-scan so installed instruments (e.g. KinokoLive) that
     // are not saved in this project still appear in track selectors.
     QTimer::singleShot(300, this, [this]() {
-        auto found = Vst3Scanner::scanDefaultPaths(true);
+        std::vector<std::string> scan_errors;
+        auto found = Vst3Scanner::scanDefaultPaths(true, &scan_errors);
+        if (!scan_errors.empty()) {
+            statusBar()->showMessage(
+                QString("VST3 scan: %1 failed (first: %2)")
+                    .arg(static_cast<int>(scan_errors.size()))
+                    .arg(QString::fromStdString(scan_errors.front())), 12000);
+        }
         if (!found.empty()) registerVst3Plugins(found);
     });
     statusBar()->showMessage("Loaded: " + ethdaw_path, 4000);
@@ -1122,10 +1136,16 @@ void MainWindow::onScanVst3Directory() {
 }
 
 void MainWindow::onScanVst3DefaultPaths() {
-    auto found = Vst3Scanner::scanDefaultPaths(true);
+    std::vector<std::string> scan_errors;
+    auto found = Vst3Scanner::scanDefaultPaths(true, &scan_errors);
     int added = registerVst3Plugins(found);
-    QMessageBox::information(this, "System VST3 Scan Complete",
-                             QString("Found %1 instrument(s), added %2 new slot(s).").arg(found.size()).arg(added));
+    QString msg = QString("Found %1 instrument(s), added %2 new slot(s).").arg(found.size()).arg(added);
+    if (!scan_errors.empty()) {
+        msg += QString("\n\n%1 bundle(s) failed to load:\n%2")
+                   .arg(static_cast<int>(scan_errors.size()))
+                   .arg(QString::fromStdString(scan_errors.front()));
+    }
+    QMessageBox::information(this, "System VST3 Scan Complete", msg);
 }
 
 void MainWindow::onSaveAllVst3States() {

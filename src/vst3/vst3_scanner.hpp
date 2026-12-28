@@ -34,10 +34,12 @@ public:
 
     // Recursively scan one directory for .vst3 bundles/files
     static std::vector<Vst3PluginInfo> scanDirectory(const std::string& dir_path,
-                                                     bool instruments_only = false);
+                                                     bool instruments_only = false,
+                                                     std::vector<std::string>* errors = nullptr);
 
     // Scan all default system VST3 directories
-    static std::vector<Vst3PluginInfo> scanDefaultPaths(bool instruments_only = false);
+    static std::vector<Vst3PluginInfo> scanDefaultPaths(bool instruments_only = false,
+                                                        std::vector<std::string>* errors = nullptr);
 };
 
 } // namespace ethdaw

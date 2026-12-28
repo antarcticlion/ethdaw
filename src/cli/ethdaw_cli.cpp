@@ -292,15 +292,19 @@ int cmdPlay(const std::string& proj_path, AudioBackendPreference backend, double
 
 int cmdScanVst3(const std::string& dir, bool instruments_only) {
     std::vector<Vst3PluginInfo> found;
+    std::vector<std::string> scan_errors;
     if (dir.empty()) {
         std::cout << "Scanning default VST3 paths:\n";
         for (const auto& p : Vst3Scanner::defaultSearchPaths()) {
             std::cout << "  - " << p << "\n";
         }
-        found = Vst3Scanner::scanDefaultPaths(instruments_only);
+        found = Vst3Scanner::scanDefaultPaths(instruments_only, &scan_errors);
     } else {
         std::cout << "Scanning VST3 directory: " << dir << "\n";
-        found = Vst3Scanner::scanDirectory(dir, instruments_only);
+        found = Vst3Scanner::scanDirectory(dir, instruments_only, &scan_errors);
+    }
+    for (const auto& e : scan_errors) {
+        std::cerr << "  [FAIL] " << e << "\n";
     }
 
     std::cout << "Found " << found.size() << " VST3 plugin(s):\n";
