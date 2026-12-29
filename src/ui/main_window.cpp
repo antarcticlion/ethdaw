@@ -29,6 +29,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QThread>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -402,6 +403,28 @@ void MainWindow::setupCentralWorkspace() {
     track_hdr_lay->addWidget(apply_all_btn);
     connect(apply_all_btn, &QPushButton::clicked, this, [this]() {
         applyInstrumentToAllMidiTracks();
+    });
+    auto* mute_all_btn = new QPushButton(QStringLiteral("全ミュート"), left_panel);
+    mute_all_btn->setFixedHeight(22);
+    mute_all_btn->setCheckable(true);
+    mute_all_btn->setToolTip(QStringLiteral("全トラックミュート（個別ミュートとは別枠。右クリックで個別ミュートも全解除）"));
+    mute_all_btn->setStyleSheet(
+        QStringLiteral("QPushButton:checked { background: #D9534F; color: white; font-weight: bold; }"));
+    track_hdr_lay->addWidget(mute_all_btn);
+    connect(mute_all_btn, &QPushButton::toggled, this, [this](bool on) {
+        engine_.setMuteAll(on);
+    });
+    mute_all_btn->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(mute_all_btn, &QPushButton::customContextMenuRequested, this,
+            [this, mute_all_btn](const QPoint& pos) {
+        QMenu menu(mute_all_btn);
+        QAction* clear_ind = menu.addAction(QStringLiteral("個別ミュートも全て解除"));
+        QAction* chosen = menu.exec(mute_all_btn->mapToGlobal(pos));
+        if (chosen == clear_ind) {
+            for (auto& t : project_.tracks) t.mute = false;
+            reloadEngineAndUi();
+            statusBar()->showMessage(QStringLiteral("個別ミュートを全て解除しました"), 3000);
+        }
     });
     left_lay->addWidget(track_hdr);
 
@@ -1170,11 +1193,57 @@ void MainWindow::onExportSpectrogramVideo() {
     auto* audio_chk = new QCheckBox(QStringLiteral("音声を含める (FLAC)"), &dlg);
     audio_chk->setChecked(true);
     form->addRow(QString(), audio_chk);
+    // Live preview thumbnail + progress live in this same dialog (splash-sized)
+    auto* thumb_lbl = new QLabel(QStringLiteral("プレビュー"), &dlg);
+    thumb_lbl->setFixedSize(160, 120);
+    thumb_lbl->setAlignment(Qt::AlignCenter);
+    thumb_lbl->setStyleSheet("QLabel { background: #10131A; border: 1px solid #4A515E; color: #9AA4B2; }");
+    auto* status_lbl = new QLabel(QStringLiteral("書き出し準備完了"), &dlg);
+    status_lbl->setWordWrap(true);
+    auto* export_bar = new QProgressBar(&dlg);
+    export_bar->setRange(0, 1000);
+    export_bar->setValue(0);
+    auto* side_col = new QWidget(&dlg);
+    auto* side_lay = new QVBoxLayout(side_col);
+    side_lay->setContentsMargins(0, 0, 0, 0);
+    side_lay->addWidget(status_lbl);
+    side_lay->addWidget(export_bar);
+    side_lay->addStretch(1);
+    auto* preview_row = new QWidget(&dlg);
+    auto* preview_lay = new QHBoxLayout(preview_row);
+    preview_lay->setContentsMargins(0, 0, 0, 0);
+    preview_lay->setSpacing(8);
+    preview_lay->addWidget(thumb_lbl);
+    preview_lay->addWidget(side_col, 1);
+    form->addRow(preview_row);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    if (QPushButton* okb = buttons->button(QDialogButtonBox::Ok)) {
+        okb->setText(QStringLiteral("書き出し"));
+    }
     form->addRow(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    if (dlg.exec() != QDialog::Accepted) return;
+    form->setSpacing(4);
+    dlg.setFixedSize(480, 339); // splash-screen size
+    dlg.setModal(true);
+
+    bool export_started = false;
+    bool cancel_requested = false;
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, [&]() { export_started = true; });
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, [&]() { cancel_requested = true; });
+    dlg.show();
+    while (!export_started && !cancel_requested) {
+        QCoreApplication::processEvents();
+        if (!dlg.isVisible()) { cancel_requested = true; break; }
+        QThread::msleep(5);
+    }
+    if (cancel_requested || !export_started) return;
+    struct DialogGuard { QDialog& d; ~DialogGuard() { d.close(); } } dlg_guard{dlg};
+    path_edit->setEnabled(false);
+    browse_btn->setEnabled(false);
+    res_combo->setEnabled(false);
+    win_spin->setEnabled(false);
+    fps_spin->setEnabled(false);
+    audio_chk->setEnabled(false);
+    if (QPushButton* okb = buttons->button(QDialogButtonBox::Ok)) okb->setEnabled(false);
 
     QString out_path = path_edit->text().trimmed();
     if (out_path.isEmpty()) return;
@@ -1191,17 +1260,12 @@ void MainWindow::onExportSpectrogramVideo() {
         if (ui_was_running && ui_timer_) ui_timer_->start();
     };
 
-    QProgressDialog prog(QStringLiteral("準備中..."), QStringLiteral("キャンセル"), 0, 1000, this);
-    prog.setWindowTitle(QStringLiteral("スペクトログラム動画書き出し"));
-    prog.setModal(true);
-    prog.show();
-
     // 1) Offline mixdown (same bounce as WAV export)
-    prog.setLabelText(QStringLiteral("ミックスダウンをレンダリング中..."));
+    status_lbl->setText(QStringLiteral("ミックスダウンをレンダリング中..."));
     AudioBuffer mix;
     ExportOptions opt;
-    Result rr = engine_.renderOffline(mix, opt, [&prog](double p) {
-        prog.setValue(static_cast<int>(p * 300.0));
+    Result rr = engine_.renderOffline(mix, opt, [&](double p) {
+        export_bar->setValue(static_cast<int>(p * 300.0));
         QCoreApplication::processEvents();
     });
     if (!rr) {
@@ -1242,8 +1306,8 @@ void MainWindow::onExportSpectrogramVideo() {
     //    computed per 30 s segment. Segments are precomputed up front when
     //    the estimated image memory fits (progress 32%..56%) so the encode
     //    loop never stalls on STFT work; otherwise computed lazily.
-    prog.setLabelText(QStringLiteral("スペクトログラムを計算中..."));
-    prog.setValue(320);
+    status_lbl->setText(QStringLiteral("スペクトログラムを計算中..."));
+    export_bar->setValue(320);
     const int nch = static_cast<int>(mix.numChannels());
     if (nch <= 0) {
         restore_timer();
@@ -1285,14 +1349,14 @@ void MainWindow::onExportSpectrogramVideo() {
         const int units = std::max(1, nch * nseg);
         for (int c = 0; c < nch; ++c) {
             for (int seg = 0; seg < nseg; ++seg) {
-                if (prog.wasCanceled()) {
+                if (cancel_requested) {
                     restore_timer();
                     statusBar()->showMessage(QStringLiteral("動画書き出しをキャンセルしました"), 4000);
                     return;
                 }
-                prog.setLabelText(QStringLiteral("スペクトログラムを計算中 (ch %1, %2件目)...")
+                status_lbl->setText(QStringLiteral("スペクトログラムを計算中 (ch %1, %2件目)...")
                                       .arg(c + 1).arg(done + 1));
-                prog.setValue(320 + static_cast<int>(240.0 * done / units));
+                export_bar->setValue(320 + static_cast<int>(240.0 * done / units));
                 QCoreApplication::processEvents();
                 seg_images[static_cast<size_t>(c)][static_cast<size_t>(seg)] =
                     compute_segment_image(c, seg);
@@ -1310,7 +1374,7 @@ void MainWindow::onExportSpectrogramVideo() {
         }
         SegCache& cache = seg_caches[static_cast<size_t>(c)];
         if (cache.seg != seg) {
-            prog.setLabelText(QStringLiteral("スペクトログラムを計算中 (ch %1)...").arg(c + 1));
+            status_lbl->setText(QStringLiteral("スペクトログラムを計算中 (ch %1)...").arg(c + 1));
             QCoreApplication::processEvents();
             cache.seg = seg;
             cache.img = compute_segment_image(c, seg);
@@ -1319,7 +1383,7 @@ void MainWindow::onExportSpectrogramVideo() {
     };
 
     // 3) Encode frames through ffmpeg stdin (FFV1 video + FLAC audio in MKV)
-    prog.setLabelText(QStringLiteral("動画をエンコード中 (FFV1)..."));
+    status_lbl->setText(QStringLiteral("動画をエンコード中 (FFV1)..."));
     QProcess proc;
     proc.setProgram(ffmpeg);
     QStringList args = {QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("rawvideo"),
@@ -1357,7 +1421,7 @@ void MainWindow::onExportSpectrogramVideo() {
     bool cancelled = false;
     bool failed = false;
     for (int f = 0; f < total; ++f) {
-        if (prog.wasCanceled()) { cancelled = true; break; }
+        if (cancel_requested) { cancelled = true; break; }
         const double t = static_cast<double>(f) / static_cast<double>(fps);
         // Continuous scroll: window [t-win_sec, t] fills the frame width.
         const double w0 = std::max(0.0, t - win_sec);
@@ -1429,14 +1493,18 @@ void MainWindow::onExportSpectrogramVideo() {
         while (proc.bytesToWrite() > 16 * 1024 * 1024) {
             proc.waitForBytesWritten(100);
             QCoreApplication::processEvents();
-            prog.setValue(560 + static_cast<int>(440.0 * f / total));
-            if (prog.wasCanceled()) { cancelled = true; break; }
+            export_bar->setValue(560 + static_cast<int>(440.0 * f / total));
+            if (cancel_requested) { cancelled = true; break; }
         }
         if (cancelled) break;
-        prog.setValue(560 + static_cast<int>(440.0 * f / total));
-        prog.setLabelText(QStringLiteral("動画をエンコード中... %1 / %2 フレーム")
-                              .arg(f + 1).arg(total));
-        if ((f & 7) == 0) QCoreApplication::processEvents();
+        export_bar->setValue(560 + static_cast<int>(440.0 * f / total));
+        status_lbl->setText(QStringLiteral("動画をエンコード中... %1 / %2 フレーム")
+                                .arg(f + 1).arg(total));
+        if ((f & 15) == 0) {
+            thumb_lbl->setPixmap(QPixmap::fromImage(frame.scaled(
+                160, 120, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+            QCoreApplication::processEvents();
+        }
     }
 
     if (cancelled) {
@@ -1459,8 +1527,7 @@ void MainWindow::onExportSpectrogramVideo() {
                               QStringLiteral("ffmpeg エラー:\n") + err);
         return;
     }
-    prog.setValue(1000);
-    prog.close();
+    export_bar->setValue(1000);
     restore_timer();
     statusBar()->showMessage(QStringLiteral("動画を書き出しました: ") + out_path, 6000);
 }

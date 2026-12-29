@@ -842,7 +842,8 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         if (trk.solo) { any_solo = true; break; }
     }
 
-    auto isTrackAudible = [any_solo](const Track& t) -> bool {
+    auto isTrackAudible = [this, any_solo](const Track& t) -> bool {
+        if (mute_all_.load(std::memory_order_relaxed)) return false;
         if (t.mute) return false;
         if (any_solo && !t.solo) return false;
         return true;

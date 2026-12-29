@@ -130,6 +130,10 @@ public:
     void setTrackVolumeDb(const std::string& track_id, float db);
     void setTrackPan(const std::string& track_id, float pan_x, float pan_y);
     void setTrackMute(const std::string& track_id, bool mute);
+    // Global mute layer, independent of per-track mute flags (thread-safe).
+    // Per-track muted tracks stay muted even when this is released.
+    void setMuteAll(bool on) { mute_all_.store(on, std::memory_order_relaxed); }
+    bool muteAll() const { return mute_all_.load(std::memory_order_relaxed); }
     void setTrackSolo(const std::string& track_id, bool solo);
     void setMasterVolumeDb(float db);
 
@@ -215,6 +219,7 @@ private:
     int64_t live_tail_samples_ = 0;
     int live_held_notes_ = 0;
 
+    std::atomic<bool> mute_all_{false};
     std::atomic<bool> playing_{false};
     std::atomic<bool> process_while_stopped_{true};
     std::atomic<int64_t> playhead_sample_{0};
