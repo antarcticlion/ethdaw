@@ -5,6 +5,10 @@ MIDI トラック（1トラック＝1CH）と 1〜8ch 波形トラックの混�
 
 使い方の詳細は [ユーザーマニュアル](docs/USER_MANUAL_JA.md) を参照してください。
 
+## 画面
+
+![メインウィンドウ（再生中のトラックビュー）](docs/images/main_window.png)
+
 ## ビルド・検証手順
 
 ```bash
@@ -38,3 +42,6 @@ GitHub Releases に Windows 向けインストーラと Linux 向け tarball を
 > ソフト（ESET 等）が署名なしの汎用インストーラを誤検知して警告・隔離する
 > ことがあります。検出名が出てもマルウェアではありません。隔離された場合は、
 > ウイルス対策ソフトのメーカーに検体を送付して誤検知の解消を報告してください。
+
+## ライセンス
+GNU General Public License v2.0 以降（GPL-2.0-or-later）。詳細は `LICENSE` を参照してください。
