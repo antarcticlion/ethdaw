@@ -29,6 +29,11 @@ jobs:
         run: cmake --build build -j
       - name: Tests
         run: ctest --test-dir build --output-on-failure
+      - name: Fetch bundled ffmpeg (static)
+        run: |
+          curl -L -o /tmp/ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          mkdir -p "$RUNNER_TEMP/ffmpeg-static"
+          tar -xJf /tmp/ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg-static" --strip-components=1 ffmpeg-master-latest-linux64-gpl/bin/ffmpeg ffmpeg-master-latest-linux64-gpl/LICENSE.txt
       - name: Stage Linux package
         shell: bash
         run: |
@@ -41,6 +46,8 @@ jobs:
           STAGE="ETHDAW_R1-${VER}-Linux"
           mkdir -p "dist-ci/${STAGE}/share/applications" "dist-ci/${STAGE}/share/icons"
           cp build/ethdaw_gui build/ethdaw_cli "dist-ci/${STAGE}/"
+          cp "$RUNNER_TEMP/ffmpeg-static/bin/ffmpeg" "dist-ci/${STAGE}/ffmpeg"
+          cp "$RUNNER_TEMP/ffmpeg-static/LICENSE.txt" "dist-ci/${STAGE}/ffmpeg-LICENSE.txt"
           cp packaging/ethdaw.desktop "dist-ci/${STAGE}/share/applications/"
           cp -r packaging/linux-icons/hicolor "dist-ci/${STAGE}/share/icons/"
           cp README.md "dist-ci/${STAGE}/"
@@ -77,6 +84,13 @@ jobs:
           New-Item -ItemType Directory -Force dist\win-stage\ETHDAW_R1 | Out-Null
           Copy-Item build-win\Release\* dist\win-stage\ETHDAW_R1\ -Recurse -Force
           if (Test-Path build-win\Release\imageformats) { Copy-Item build-win\Release\imageformats dist\win-stage\ETHDAW_R1\ -Recurse -Force }
+      - name: Fetch bundled ffmpeg (static)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP\ffmpeg-static" -Force
+          Copy-Item "$env:RUNNER_TEMP\ffmpeg-static\ffmpeg-master-latest-win64-gpl\bin\ffmpeg.exe" dist\win-stage\ETHDAW_R1\ -Force
+          Copy-Item "$env:RUNNER_TEMP\ffmpeg-static\ffmpeg-master-latest-win64-gpl\LICENSE.txt" dist\win-stage\ETHDAW_R1\ffmpeg-LICENSE.txt -Force
       - name: Install NSIS and build installer
         shell: pwsh
         run: |
