@@ -11,6 +11,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -295,13 +296,24 @@ void MainWindow::setupTransportBar() {
     view_cursor_btn_->setToolTip("タイムラインビューをカーソル（再生位置）へ移動");
     tb->addWidget(view_cursor_btn_);
 
+    // Second toolbar row: keeps the top button rows from clipping at the
+    // right edge when the window is narrow.
+    auto* tb2 = addToolBar("Transport2");
+    tb2->setMovable(false);
+    tb2->setStyleSheet(
+        "QToolBar { background: #202328; border-bottom: 1px solid #3A3F4B; spacing: 6px; padding: 4px 8px; }"
+        "QPushButton { background: #343A44; color: #E8ECF2; border: 1px solid #4A5260; border-radius: 3px; padding: 3px 8px; font-weight: bold; }"
+        "QPushButton:hover { background: #434B58; }"
+        "QPushButton:checked { background: #2E86DE; color: white; }"
+    );
+
     time_label_ = new QLabel("00:00.000  |  0 smp", this);
     time_label_->setStyleSheet("font-family: monospace; font-size: 13px; color: #67E6DC; padding: 0 8px;");
     time_label_->setMinimumWidth(155);
-    tb->addWidget(time_label_);
-    tb->addSeparator();
+    tb2->addWidget(time_label_);
+    tb2->addSeparator();
 
-    tb->addWidget(new QLabel(" Master Bus: ", this));
+    tb2->addWidget(new QLabel(" Master Bus: ", this));
     master_layout_combo_ = new QComboBox(this);
     master_layout_combo_->addItem("Mono (1ch)",   static_cast<int>(ChannelLayout::Mono));
     master_layout_combo_->addItem("Stereo (2ch)", static_cast<int>(ChannelLayout::Stereo));
@@ -310,11 +322,11 @@ void MainWindow::setupTransportBar() {
     master_layout_combo_->addItem("7.0 (7ch)",    static_cast<int>(ChannelLayout::Surround70));
     master_layout_combo_->addItem("7.1 (8ch)",    static_cast<int>(ChannelLayout::Surround71));
     master_layout_combo_->setCurrentIndex(1);
-    tb->addWidget(master_layout_combo_);
+    tb2->addWidget(master_layout_combo_);
 
     auto* master_fx_btn = new QPushButton("Master FX", this);
     master_fx_btn->setToolTip("マスターバスFXチェーン編集");
-    tb->addWidget(master_fx_btn);
+    tb2->addWidget(master_fx_btn);
     connect(master_fx_btn, &QPushButton::clicked, this, [this]() {
         openFxChainDialog("");
     });
@@ -322,10 +334,10 @@ void MainWindow::setupTransportBar() {
     auto* add_midi_btn = new QPushButton("+ MIDI", this);
     auto* add_wav_btn = new QPushButton("+ Audio", this);
     auto* export_btn = new QPushButton("Export", this);
-    tb->addSeparator();
-    tb->addWidget(add_midi_btn);
-    tb->addWidget(add_wav_btn);
-    tb->addWidget(export_btn);
+    tb2->addSeparator();
+    tb2->addWidget(add_midi_btn);
+    tb2->addWidget(add_wav_btn);
+    tb2->addWidget(export_btn);
 
     backend_label_ = new QLabel(" Audio: Idle ", this);
     backend_label_->setStyleSheet("color: #9AA4B2; font-size: 11px;");
@@ -1148,7 +1160,7 @@ void MainWindow::onExportSpectrogramVideo() {
     form->addRow(QStringLiteral("解像度"), res_combo);
     auto* win_spin = new QSpinBox(&dlg);
     win_spin->setRange(1, 60);
-    win_spin->setValue(10);
+    win_spin->setValue(1);
     win_spin->setSuffix(QStringLiteral(" 秒"));
     form->addRow(QStringLiteral("表示時間幅"), win_spin);
     auto* fps_spin = new QSpinBox(&dlg);
@@ -1226,9 +1238,10 @@ void MainWindow::onExportSpectrogramVideo() {
         }
     }
 
-    // 2) Per-channel spectrogram bands. The mixdown STFT is computed densely
-    //    (FFT 4096, hop 128) per 30 s segment on demand and cached per channel;
-    //    the display scrolls continuously (window [t-win_sec, t]).
+    // 2) Per-channel spectrogram bands. Dense STFT (FFT 4096, hop 128) is
+    //    computed per 30 s segment. Segments are precomputed up front when
+    //    the estimated image memory fits (progress 32%..56%) so the encode
+    //    loop never stalls on STFT work; otherwise computed lazily.
     prog.setLabelText(QStringLiteral("スペクトログラムを計算中..."));
     prog.setValue(320);
     const int nch = static_cast<int>(mix.numChannels());
@@ -1243,30 +1256,64 @@ void MainWindow::onExportSpectrogramVideo() {
     band_heights.back() = vsize.height() - band_base_h * (nch - 1);
     const std::vector<std::string> ch_names = channelNames(mix.layout, mix.numChannels());
     constexpr double kSegSec = 30.0;
+    const int nseg = std::max(1, static_cast<int>(std::ceil(duration / kSegSec)));
+    auto compute_segment_image = [&](int c, int seg) -> QImage {
+        const int64_t s0 =
+            static_cast<int64_t>(std::llround(seg * kSegSec * mix.sample_rate));
+        const int64_t s1 = std::min<int64_t>(
+            static_cast<int64_t>(mix.numFrames()),
+            s0 + static_cast<int64_t>(std::llround(kSegSec * mix.sample_rate)));
+        if (s1 <= s0) return QImage();
+        const float* ch = mix.channels[static_cast<size_t>(c)].data();
+        std::vector<float> segmono(ch + s0, ch + s1);
+        const SpectrogramData sd =
+            computeSpectrogramFromMono(segmono, mix.sample_rate, 4096, 128);
+        if (sd.frames <= 0) return QImage();
+        return renderSpectrogramImage(sd, 0.0, sd.durationSeconds(), sd.frames,
+                                      band_heights[static_cast<size_t>(c)]);
+    };
+    const double est_bytes = static_cast<double>(mix.numFrames()) / 128.0 *
+                             vsize.height() * nch * 3.0;
+    const bool precompute = est_bytes <= 512.0 * 1024 * 1024;
+    std::vector<std::vector<QImage>> seg_images;
     struct SegCache { int seg = -1; QImage img; };
     std::vector<SegCache> seg_caches(static_cast<size_t>(nch));
+    if (precompute) {
+        seg_images.assign(static_cast<size_t>(nch),
+                          std::vector<QImage>(static_cast<size_t>(nseg)));
+        int done = 0;
+        const int units = std::max(1, nch * nseg);
+        for (int c = 0; c < nch; ++c) {
+            for (int seg = 0; seg < nseg; ++seg) {
+                if (prog.wasCanceled()) {
+                    restore_timer();
+                    statusBar()->showMessage(QStringLiteral("動画書き出しをキャンセルしました"), 4000);
+                    return;
+                }
+                prog.setLabelText(QStringLiteral("スペクトログラムを計算中 (ch %1, %2件目)...")
+                                      .arg(c + 1).arg(done + 1));
+                prog.setValue(320 + static_cast<int>(240.0 * done / units));
+                QCoreApplication::processEvents();
+                seg_images[static_cast<size_t>(c)][static_cast<size_t>(seg)] =
+                    compute_segment_image(c, seg);
+                ++done;
+            }
+        }
+    }
+    static const QImage kEmptyImage;
     auto get_segment_image = [&](int c, int seg) -> const QImage& {
+        if (precompute) {
+            if (c >= 0 && seg >= 0 && c < nch && seg < nseg) {
+                return seg_images[static_cast<size_t>(c)][static_cast<size_t>(seg)];
+            }
+            return kEmptyImage;
+        }
         SegCache& cache = seg_caches[static_cast<size_t>(c)];
         if (cache.seg != seg) {
             prog.setLabelText(QStringLiteral("スペクトログラムを計算中 (ch %1)...").arg(c + 1));
             QCoreApplication::processEvents();
             cache.seg = seg;
-            cache.img = QImage();
-            const int64_t s0 = static_cast<int64_t>(std::llround(seg * kSegSec * mix.sample_rate));
-            const int64_t s1 = std::min<int64_t>(
-                static_cast<int64_t>(mix.numFrames()),
-                s0 + static_cast<int64_t>(std::llround(kSegSec * mix.sample_rate)));
-            if (s1 > s0) {
-                const float* ch = mix.channels[static_cast<size_t>(c)].data();
-                std::vector<float> segmono(ch + s0, ch + s1);
-                const SpectrogramData sd =
-                    computeSpectrogramFromMono(segmono, mix.sample_rate, 4096, 128);
-                if (sd.frames > 0) {
-                    cache.img = renderSpectrogramImage(
-                        sd, 0.0, sd.durationSeconds(), sd.frames,
-                        band_heights[static_cast<size_t>(c)]);
-                }
-            }
+            cache.img = compute_segment_image(c, seg);
         }
         return cache.img;
     };
@@ -1289,7 +1336,10 @@ void MainWindow::onExportSpectrogramVideo() {
     if (with_audio) args += {QStringLiteral("-c:a"), QStringLiteral("flac")};
     args += {out_path};
     proc.setArguments(args);
-    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    // ffmpeg stdout/stderr go to files, never pipes: a full stderr pipe
+    // (per-frame progress output) can otherwise block the encoder forever.
+    proc.setStandardOutputFile(tmpdir.path() + "/ffmpeg.out");
+    proc.setStandardErrorFile(tmpdir.path() + "/ffmpeg.err");
     proc.start();
     if (!proc.waitForStarted(5000)) {
         restore_timer();
@@ -1306,7 +1356,6 @@ void MainWindow::onExportSpectrogramVideo() {
     };
     bool cancelled = false;
     bool failed = false;
-    QString err_tail; // ffmpeg stderr ring buffer (diagnostics on failure)
     for (int f = 0; f < total; ++f) {
         if (prog.wasCanceled()) { cancelled = true; break; }
         const double t = static_cast<double>(f) / static_cast<double>(fps);
@@ -1375,21 +1424,16 @@ void MainWindow::onExportSpectrogramVideo() {
         const qint64 written = proc.write(reinterpret_cast<const char*>(frame.constBits()),
                                           frame.sizeInBytes());
         if (written < 0) { failed = true; break; }
-        // Drain ffmpeg's stderr continuously: its per-frame progress output
-        // would otherwise fill the pipe and stall the encoder mid-stream.
-        err_tail += QString::fromUtf8(proc.readAllStandardError());
-        if (err_tail.size() > 16384) err_tail.remove(0, err_tail.size() - 16384);
         // Backpressure: pace generation to encoder consumption instead of
-        // buffering unbounded video data in memory.
+        // buffering unbounded video data in memory (progress stays live).
         while (proc.bytesToWrite() > 16 * 1024 * 1024) {
             proc.waitForBytesWritten(100);
-            err_tail += QString::fromUtf8(proc.readAllStandardError());
-            if (err_tail.size() > 16384) err_tail.remove(0, err_tail.size() - 16384);
             QCoreApplication::processEvents();
+            prog.setValue(560 + static_cast<int>(440.0 * f / total));
             if (prog.wasCanceled()) { cancelled = true; break; }
         }
         if (cancelled) break;
-        prog.setValue(320 + static_cast<int>(680.0 * f / total));
+        prog.setValue(560 + static_cast<int>(440.0 * f / total));
         prog.setLabelText(QStringLiteral("動画をエンコード中... %1 / %2 フレーム")
                               .arg(f + 1).arg(total));
         if ((f & 7) == 0) QCoreApplication::processEvents();
@@ -1406,8 +1450,11 @@ void MainWindow::onExportSpectrogramVideo() {
     proc.closeWriteChannel();
     if (failed || !proc.waitForFinished(-1) || proc.exitCode() != 0) {
         restore_timer();
-        const QString err =
-            (err_tail + QString::fromUtf8(proc.readAllStandardError())).right(2000);
+        QString err;
+        {
+            QFile ef(tmpdir.path() + "/ffmpeg.err");
+            if (ef.open(QIODevice::ReadOnly)) err = QString::fromUtf8(ef.readAll()).right(2000);
+        }
         QMessageBox::critical(this, QStringLiteral("動画書き出しに失敗"),
                               QStringLiteral("ffmpeg エラー:\n") + err);
         return;
