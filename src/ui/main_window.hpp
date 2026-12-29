@@ -31,6 +31,7 @@
 #include <vector>
 
 class QMenu;
+class QProgressBar;
 
 namespace ethdaw {
 
@@ -94,6 +95,11 @@ private slots:
     void onUiTick();
 
 private:
+    // Status-bar load progress (project/SMF loading)
+    QProgressBar* load_progress_ = nullptr;
+    void setLoadProgress(int percent, const QString& text);
+    void clearLoadProgress();
+
     void duplicateTrack(const std::string& track_id);
     void showLaneContextMenu(int lane_idx, int clip_idx,
                              const QPoint& global_pos, int64_t timeline_sample);

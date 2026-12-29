@@ -26,6 +26,7 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QProcess>
+#include <QProgressBar>
 #include <QProgressDialog>
 #include <QSpinBox>
 #include <QStandardPaths>
@@ -330,6 +331,12 @@ void MainWindow::setupTransportBar() {
     backend_label_->setStyleSheet("color: #9AA4B2; font-size: 11px;");
     statusBar()->addPermanentWidget(backend_label_);
 
+    load_progress_ = new QProgressBar(this);
+    load_progress_->setRange(0, 100);
+    load_progress_->setFixedWidth(170);
+    load_progress_->setVisible(false);
+    statusBar()->addPermanentWidget(load_progress_);
+
     connect(seek_start_btn_, &QPushButton::clicked, this, &MainWindow::onSeekStart);
     connect(seek_prev_bar_btn_, &QPushButton::clicked, this, &MainWindow::onSeekPrevBar);
     connect(seek_next_bar_btn_, &QPushButton::clicked, this, &MainWindow::onSeekNextBar);
@@ -543,17 +550,38 @@ void MainWindow::onNewProject() {
     reloadEngineAndUi();
 }
 
+void MainWindow::setLoadProgress(int percent, const QString& text) {
+    if (load_progress_) {
+        load_progress_->setVisible(true);
+        load_progress_->setValue(percent);
+    }
+    statusBar()->showMessage(text);
+    QCoreApplication::processEvents();
+}
+
+void MainWindow::clearLoadProgress() {
+    if (load_progress_) {
+        load_progress_->setVisible(false);
+        load_progress_->setValue(0);
+    }
+}
+
 bool MainWindow::openProjectFile(const QString& ethdaw_path) {
     engine_.stop();
+    setLoadProgress(10, QStringLiteral("プロジェクトを読み込み中..."));
     Project loaded;
     Result r = Project::loadFile(ethdaw_path.toStdString(), loaded);
     if (!r) {
+        clearLoadProgress();
         QMessageBox::critical(this, "Open Project Failed", QString::fromStdString(r.error));
         return false;
     }
     project_ = std::move(loaded);
     current_project_path_ = ethdaw_path.toStdString();
+    setLoadProgress(45, QStringLiteral("エンジンに読み込み中..."));
     reloadEngineAndUi();
+    setLoadProgress(95, QStringLiteral("仕上げ中..."));
+    clearLoadProgress();
     // The startup scan registers plugins into whatever project is open at
     // that moment; re-scan so installed instruments (e.g. KinokoLive) that
     // are not saved in this project still appear in track selectors.
@@ -772,12 +800,15 @@ void MainWindow::onImportSmfTracks() {
 }
 
 bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
+    setLoadProgress(10, QStringLiteral("SMFを読み込み中..."));
     SmfFile smf;
     Result r = SmfIO::readFile(smf_path.toStdString(), smf);
     if (!r) {
+        clearLoadProgress();
         QMessageBox::critical(this, "SMF Load Failed", QString::fromStdString(r.error));
         return false;
     }
+    setLoadProgress(35, QStringLiteral("トラックを展開中..."));
 
     // Song title: first non-empty SMF track name (conductor track carries it).
     std::string smf_title;
@@ -866,6 +897,7 @@ bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
         ++added;
     }
     if (added == 0) {
+        clearLoadProgress();
         QMessageBox::warning(this, "SMF Import", "No MIDI channel data found in the selected file.");
         return false;
     }
@@ -877,7 +909,9 @@ bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
         project_.ppqn = smf.ppqn;
     }
 
+    setLoadProgress(75, QStringLiteral("エンジンに読み込み中..."));
     reloadEngineAndUi();
+    clearLoadProgress();
     addToRecentFiles(smf_path);
     statusBar()->showMessage(
         QString("Imported %1 SMF track(s) from %2").arg(added).arg(QFileInfo(smf_path).fileName()),

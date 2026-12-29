@@ -8,4 +8,7 @@
         <file alias="ethdaw_256.png">icons/ethdaw_256.png</file>
         <file alias="ethdaw_512.png">icons/ethdaw_512.png</file>
     </qresource>
+    <qresource prefix="/">
+        <file alias="splash.png">splash.png</file>
+    </qresource>
 </RCC>

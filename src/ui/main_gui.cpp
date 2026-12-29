@@ -2,6 +2,7 @@
 #include "ui/main_window.hpp"
 
 #include <QApplication>
+#include <QSplashScreen>
 #include <QIcon>
 #include <QPalette>
 #include <QPixmap>
@@ -35,6 +36,10 @@ int main(int argc, char* argv[]) {
     pal.setColor(QPalette::Highlight, QColor(74, 144, 226));
     pal.setColor(QPalette::HighlightedText, Qt::white);
     app.setPalette(pal);
+
+    QSplashScreen splash(QPixmap(QStringLiteral(":/splash.png")));
+    splash.show();
+    app.processEvents();
 
     ethdaw::MainWindow win;
 
@@ -86,6 +91,8 @@ int main(int argc, char* argv[]) {
     }
 
     win.show();
+    app.processEvents();
+    splash.finish(&win);
 
     ethdaw::MidiEditorWindow* midi_win = nullptr;
     if (!midi_track_id.isEmpty()) {
