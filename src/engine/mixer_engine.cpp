@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -614,9 +615,9 @@ void MixerEngine::setTrackMute(const std::string& track_id, bool mute) {
     if (Track* t = project_.findTrack(track_id)) t->mute = mute;
 }
 
-void MixerEngine::setTrackSolo(const std::string& track_id, bool solo) {
+void MixerEngine::setTrackSelected(const std::string& track_id, bool selected) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (Track* t = project_.findTrack(track_id)) t->solo = solo;
+    if (Track* t = project_.findTrack(track_id)) t->selected = selected;
 }
 
 void MixerEngine::setMasterVolumeDb(float db) {
@@ -842,15 +843,15 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         }
     };
 
-    bool any_solo = false;
+    bool any_selected = false;
     for (const auto& trk : project_.tracks) {
-        if (trk.solo) { any_solo = true; break; }
+        if (trk.selected) { any_selected = true; break; }
     }
 
-    auto isTrackAudible = [this, any_solo](const Track& t) -> bool {
+    auto isTrackAudible = [this, any_selected](const Track& t) -> bool {
         if (mute_all_.load(std::memory_order_relaxed)) return false;
         if (t.mute) return false;
-        if (any_solo && !t.solo) return false;
+        if (any_selected && !t.selected) return false;
         return true;
     };
 
@@ -1146,16 +1147,19 @@ Result MixerEngine::renderOffline(AudioBuffer& out_buffer, const ExportOptions& 
     // events at all (see processBlockLocked), so heavy plugins on other
     // tracks cost nothing here.
     std::vector<char> saved_mute;
-    std::vector<char> saved_solo;
-    const bool use_only = !opt.only_track_id.empty();
+    std::vector<char> saved_selected;
+    const bool use_only = !opt.only_track_id.empty() || !opt.only_track_ids.empty();
     if (use_only) {
+        std::unordered_set<std::string> keep(opt.only_track_ids.begin(),
+                                             opt.only_track_ids.end());
+        if (!opt.only_track_id.empty()) keep.insert(opt.only_track_id);
         saved_mute.reserve(project_.tracks.size());
-        saved_solo.reserve(project_.tracks.size());
+        saved_selected.reserve(project_.tracks.size());
         for (auto& t : project_.tracks) {
             saved_mute.push_back(t.mute ? 1 : 0);
-            saved_solo.push_back(t.solo ? 1 : 0);
-            t.mute = (t.id != opt.only_track_id);
-            t.solo = false;
+            saved_selected.push_back(t.selected ? 1 : 0);
+            t.mute = keep.count(t.id) == 0;
+            t.selected = false;
         }
     }
 
@@ -1196,7 +1200,7 @@ Result MixerEngine::renderOffline(AudioBuffer& out_buffer, const ExportOptions& 
     if (use_only) {
         for (size_t i = 0; i < project_.tracks.size() && i < saved_mute.size(); ++i) {
             project_.tracks[i].mute = saved_mute[i] != 0;
-            project_.tracks[i].solo = saved_solo[i] != 0;
+            project_.tracks[i].selected = saved_selected[i] != 0;
         }
     }
 

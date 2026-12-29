@@ -1,4 +1,7 @@
 #include "ui/export_dialog.hpp"
+#include "core/audio_io.hpp"
+#include "ui/spectrogram_util.hpp"
+#include <QPixmap>
 #include <QElapsedTimer>
 
 #include <QApplication>
@@ -14,7 +17,7 @@ namespace ethdaw {
 ExportDialog::ExportDialog(MixerEngine* engine, QWidget* parent)
     : QDialog(parent), engine_(engine) {
     setWindowTitle("Export Audio (WAV / FLAC)");
-    setMinimumWidth(460);
+    setFixedSize(480, 339); // splash-screen size, same format as video export
 
     auto* main_lay = new QVBoxLayout(this);
     auto* form = new QFormLayout();
@@ -52,6 +55,7 @@ ExportDialog::ExportDialog(MixerEngine* engine, QWidget* parent)
     // Track selection: all tracks, or a single track bounce
     track_combo_ = new QComboBox(this);
     track_combo_->addItem("All Tracks", QString());
+    track_combo_->addItem("選択トラックのみ (S)", QStringLiteral("__selected__"));
     if (engine_) {
         for (const auto& t : engine_->project().tracks) {
             track_combo_->addItem(QString::fromStdString(t.name),
@@ -76,16 +80,29 @@ ExportDialog::ExportDialog(MixerEngine* engine, QWidget* parent)
 
     main_lay->addLayout(form);
 
-    progress_ = new QProgressBar(this);
-    progress_->setRange(0, 100);
-    progress_->setValue(0);
-    main_lay->addWidget(progress_);
-
-    auto* btns = new QHBoxLayout();
+    // Preview thumbnail + progress (same format as the video export dialog)
+    auto* preview_row = new QHBoxLayout();
+    thumb_lbl_ = new QLabel(QStringLiteral("プレビュー"), this);
+    thumb_lbl_->setFixedSize(160, 120);
+    thumb_lbl_->setAlignment(Qt::AlignCenter);
+    thumb_lbl_->setStyleSheet("QLabel { background: #10131A; border: 1px solid #4A515E; color: #9AA4B2; }");
+    preview_row->addWidget(thumb_lbl_);
+    auto* side_col = new QWidget(this);
+    auto* side_lay = new QVBoxLayout(side_col);
+    side_lay->setContentsMargins(0, 0, 0, 0);
     status_label_ = new QLabel("Export executing...", this);
     status_label_->setStyleSheet("color: #FF4444; font-weight: bold;");
     status_label_->setVisible(false);
-    btns->addWidget(status_label_);
+    side_lay->addWidget(status_label_);
+    progress_ = new QProgressBar(this);
+    progress_->setRange(0, 100);
+    progress_->setValue(0);
+    side_lay->addWidget(progress_);
+    side_lay->addStretch(1);
+    preview_row->addWidget(side_col, 1);
+    main_lay->addLayout(preview_row);
+
+    auto* btns = new QHBoxLayout();
     btns->addStretch(1);
     export_btn_ = new QPushButton("Export", this);
     export_btn_->setDefault(true);
@@ -122,13 +139,32 @@ void ExportDialog::onExport() {
     opt.file_format = static_cast<AudioFileFormat>(format_combo_->currentData().toInt());
     opt.downmix_to_stereo = downmix_chk_->isChecked();
     opt.tail_seconds = tail_spin_->value();
-    opt.only_track_id = track_combo_ ? track_combo_->currentData().toString().toStdString()
-                                     : std::string();
+    {
+        const QString sel_key = track_combo_ ? track_combo_->currentData().toString() : QString();
+        if (sel_key == QStringLiteral("__selected__")) {
+            if (engine_) {
+                for (const auto& t : engine_->project().tracks) {
+                    if (t.selected) opt.only_track_ids.push_back(t.id);
+                }
+            }
+            if (opt.only_track_ids.empty()) {
+                QMessageBox::warning(this, "Export",
+                                     QStringLiteral("選択トラックがありません。トラックのSボタンで対象を選んでください。"));
+                return;
+            }
+        } else {
+            opt.only_track_id = sel_key.toStdString();
+        }
+    }
     opt.soft_limiter = limiter_chk_->isChecked();
     opt.normalize_peak = normalize_chk_->isChecked();
 
     export_btn_->setEnabled(false);
     progress_->setValue(0);
+    if (thumb_lbl_) {
+        thumb_lbl_->setPixmap(QPixmap());
+        thumb_lbl_->setText(QStringLiteral("書き出し中..."));
+    }
     if (status_label_) {
         status_label_->setVisible(true);
         QApplication::processEvents(); // paint before the blocking render
@@ -151,6 +187,10 @@ void ExportDialog::onExport() {
         QMessageBox::critical(this, "Export Failed", QString::fromStdString(r.error));
     } else {
         progress_->setValue(100);
+        AudioBuffer rb;
+        if (AudioIO::readFile(path.toStdString(), rb)) {
+            thumb_lbl_->setPixmap(QPixmap::fromImage(renderMonoWaveformImage(rb, 160, 120)));
+        }
         QMessageBox::information(this, "Export Complete", "Exported successfully:\n" + path);
         accept();
     }

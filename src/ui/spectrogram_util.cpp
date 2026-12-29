@@ -105,6 +105,48 @@ SpectrogramData computeSpectrogram(const AudioBuffer& buf, int fft_size, int hop
     return computeSpectrogramFromMono(mono, buf.sample_rate, fft_size, hop);
 }
 
+QImage renderMonoWaveformImage(const AudioBuffer& buf, int w, int h) {
+    QImage img(std::max(1, w), std::max(1, h), QImage::Format_RGB888);
+    img.fill(QColor(16, 19, 26));
+    if (buf.empty() || w <= 0 || h <= 0) return img;
+    const size_t nf = buf.numFrames();
+    const int mid = h / 2;
+    std::vector<float> amps(static_cast<size_t>(w), 0.0f);
+    float global = 0.0f;
+    for (int x = 0; x < w; ++x) {
+        const size_t f0 = nf * static_cast<size_t>(x) / static_cast<size_t>(w);
+        const size_t f1 = std::max(f0 + 1, nf * static_cast<size_t>(x + 1) /
+                                               static_cast<size_t>(w));
+        float amp = 0.0f;
+        for (uint32_t c = 0; c < buf.numChannels(); ++c) {
+            const float* ch = buf.channels[c].data();
+            for (size_t f = f0; f < std::min(f1, nf); ++f) {
+                amp = std::max(amp, std::fabs(ch[f]));
+            }
+        }
+        amps[static_cast<size_t>(x)] = amp;
+        global = std::max(global, amp);
+    }
+    if (global <= 0.0f) return img;
+    const QColor col(103, 230, 220);
+    const QColor center_col(70, 76, 88);
+    for (int x = 0; x < w; ++x) {
+        unsigned char* line = img.scanLine(mid);
+        line[x * 3 + 0] = static_cast<unsigned char>(center_col.red());
+        line[x * 3 + 1] = static_cast<unsigned char>(center_col.green());
+        line[x * 3 + 2] = static_cast<unsigned char>(center_col.blue());
+        const float a = amps[static_cast<size_t>(x)] / global;
+        const int half = static_cast<int>(a * (mid - 1));
+        for (int y = mid - half; y <= mid + half; ++y) {
+            unsigned char* ln = img.scanLine(y);
+            ln[x * 3 + 0] = static_cast<unsigned char>(col.red());
+            ln[x * 3 + 1] = static_cast<unsigned char>(col.green());
+            ln[x * 3 + 2] = static_cast<unsigned char>(col.blue());
+        }
+    }
+    return img;
+}
+
 QColor spectrogramColor(float v) {
     v = std::clamp(v, 0.0f, 1.0f);
     // Inferno-like stops: black -> purple -> magenta -> orange -> yellow-white

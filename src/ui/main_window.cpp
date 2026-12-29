@@ -335,10 +335,13 @@ void MainWindow::setupTransportBar() {
     auto* add_midi_btn = new QPushButton("+ MIDI", this);
     auto* add_wav_btn = new QPushButton("+ Audio", this);
     auto* export_btn = new QPushButton("Export", this);
+    auto* freeze_sel_btn = new QPushButton(QStringLiteral("選択トラックをフリーズ"), this);
+    freeze_sel_btn->setToolTip(QStringLiteral("Sボタンで選択したトラックをまとめてフリーズ"));
     tb2->addSeparator();
     tb2->addWidget(add_midi_btn);
     tb2->addWidget(add_wav_btn);
     tb2->addWidget(export_btn);
+    tb2->addWidget(freeze_sel_btn);
 
     backend_label_ = new QLabel(" Audio: Idle ", this);
     backend_label_->setStyleSheet("color: #9AA4B2; font-size: 11px;");
@@ -364,12 +367,14 @@ void MainWindow::setupTransportBar() {
     connect(add_midi_btn, &QPushButton::clicked, this, &MainWindow::onAddMidiTrack);
     connect(add_wav_btn, &QPushButton::clicked, this, &MainWindow::onAddAudioTrack);
     connect(export_btn, &QPushButton::clicked, this, &MainWindow::onExportAudio);
+    connect(freeze_sel_btn, &QPushButton::clicked, this, &MainWindow::onFreezeSelectedTracks);
 }
 
 void MainWindow::setupCentralWorkspace() {
     auto* outer_root = new QWidget(this);
     auto* outer_vlay = new QVBoxLayout(outer_root);
-    outer_vlay->setContentsMargins(0, 0, 0, 0);
+    // 16px side margins so track-drag handles stay clear of the window frame
+    outer_vlay->setContentsMargins(16, 0, 16, 0);
     outer_vlay->setSpacing(0);
 
     auto* root = new QWidget(outer_root);
@@ -1567,6 +1572,57 @@ void MainWindow::onAddMidiTrack() {
     reloadEngineAndUi();
 }
 
+// Splash-sized progress dialog shared by freeze operations (video-export format)
+struct SplashProgressDialog {
+    QDialog dlg;
+    QLabel* thumb = nullptr;
+    QLabel* status = nullptr;
+    QProgressBar* bar = nullptr;
+    bool cancelled = false;
+    explicit SplashProgressDialog(QWidget* parent, const QString& title) : dlg(parent) {
+        dlg.setWindowTitle(title);
+        dlg.setFixedSize(480, 339);
+        dlg.setModal(true);
+        auto* lay = new QVBoxLayout(&dlg);
+        lay->setContentsMargins(10, 10, 10, 10);
+        auto* row = new QHBoxLayout();
+        thumb = new QLabel(QStringLiteral("プレビュー"), &dlg);
+        thumb->setFixedSize(160, 120);
+        thumb->setAlignment(Qt::AlignCenter);
+        thumb->setStyleSheet("QLabel { background: #10131A; border: 1px solid #4A515E; color: #9AA4B2; }");
+        auto* side = new QWidget(&dlg);
+        auto* sv = new QVBoxLayout(side);
+        sv->setContentsMargins(0, 0, 0, 0);
+        status = new QLabel(&dlg);
+        status->setWordWrap(true);
+        bar = new QProgressBar(&dlg);
+        bar->setRange(0, 1000);
+        bar->setValue(0);
+        sv->addWidget(status);
+        sv->addWidget(bar);
+        sv->addStretch(1);
+        row->addWidget(thumb);
+        row->addWidget(side, 1);
+        lay->addLayout(row);
+        lay->addStretch(1);
+        auto* btns = new QHBoxLayout();
+        btns->addStretch(1);
+        auto* cancel_btn = new QPushButton(QStringLiteral("キャンセル"), &dlg);
+        QObject::connect(cancel_btn, &QPushButton::clicked, &dlg, [this]() { cancelled = true; });
+        btns->addWidget(cancel_btn);
+        lay->addLayout(btns);
+        dlg.show();
+    }
+    void setProgress(int permil, const QString& text) {
+        bar->setValue(std::clamp(permil, 0, 1000));
+        status->setText(text);
+    }
+    void setWaveform(const AudioBuffer& buf) {
+        thumb->setPixmap(QPixmap::fromImage(renderMonoWaveformImage(buf, 160, 120)));
+    }
+    void close() { dlg.close(); }
+};
+
 void MainWindow::onFreezeMidiTracks() {
     // Snapshot MIDI tracks first (project_ changes during the loop)
     std::vector<std::pair<std::string, std::string>> targets; // (id, name)
@@ -1577,8 +1633,25 @@ void MainWindow::onFreezeMidiTracks() {
         QMessageBox::information(this, "Freeze", "No MIDI tracks to render.");
         return;
     }
+    freezeTracks(targets, QStringLiteral("Render MIDI Tracks to Audio (Freeze)"));
+}
+
+void MainWindow::onFreezeSelectedTracks() {
+    std::vector<std::pair<std::string, std::string>> targets;
+    for (const auto& t : project_.tracks) {
+        if (t.kind == TrackKind::Midi && t.selected) targets.emplace_back(t.id, t.name);
+    }
+    if (targets.empty()) {
+        statusBar()->showMessage(QStringLiteral("選択トラックがありません（Sボタンで選択してください）"), 3000);
+        return;
+    }
+    freezeTracks(targets, QStringLiteral("選択トラックをフリーズ"));
+}
+
+void MainWindow::freezeTracks(const std::vector<std::pair<std::string, std::string>>& targets,
+                              const QString& confirm_title) {
     const auto reply = QMessageBox::question(
-        this, "Render MIDI Tracks to Audio (Freeze)",
+        this, confirm_title,
         QString("Render each of the %1 MIDI track(s) to a WAV audio track, "
                 "then mute the original MIDI tracks?\n"
                 "Heavy plugins render one track at a time (offline), so this "
@@ -1594,14 +1667,19 @@ void MainWindow::onFreezeMidiTracks() {
     QDir().mkpath(frozen_dir.absolutePath());
 
     engine_.stop();
+    const bool ui_was_running = ui_timer_ && ui_timer_->isActive();
+    if (ui_timer_) ui_timer_->stop();
+    SplashProgressDialog dlg(this, confirm_title);
+    const int total = static_cast<int>(targets.size());
     int done = 0;
     int idx = 0;
+    bool cancelled = false;
     for (const auto& [tid, tname] : targets) {
         ++idx;
-        statusBar()->showMessage(
-            QString("Freezing track %1/%2: %3 ...").arg(idx).arg(targets.size())
-                                                     .arg(QString::fromStdString(tname)),
-            0);
+        if (dlg.cancelled) { cancelled = true; break; }
+        const int base = (idx - 1) * 1000 / std::max(1, total);
+        dlg.setProgress(base, QStringLiteral("フリーズ中 (%1/%2): %3 ...")
+                                  .arg(idx).arg(total).arg(QString::fromStdString(tname)));
         QApplication::processEvents();
 
         ExportOptions opt;
@@ -1610,7 +1688,16 @@ void MainWindow::onFreezeMidiTracks() {
         opt.block_size = 512;
         opt.file_format = AudioFileFormat::WavFloat32;
         AudioBuffer buf;
-        Result rr = engine_.renderOffline(buf, opt);
+        QElapsedTimer throttle;
+        throttle.start();
+        Result rr = engine_.renderOffline(buf, opt, [&](double p) {
+            if (throttle.elapsed() < 100) return;
+            throttle.restart();
+            dlg.setProgress(base + static_cast<int>(p * 1000.0 / std::max(1, total)),
+                            QStringLiteral("レンダリング中... %1%")
+                                .arg(static_cast<int>(p * 100.0)));
+            QApplication::processEvents();
+        });
         if (!rr) {
             QMessageBox::warning(this, "Freeze",
                                  QString("Failed to render track %1:\n%2")
@@ -1618,6 +1705,8 @@ void MainWindow::onFreezeMidiTracks() {
                                      .arg(QString::fromStdString(rr.error)));
             continue;
         }
+        dlg.setWaveform(buf);
+        if (dlg.cancelled) { cancelled = true; break; }
         // File name: sanitized track id + index to stay unique on re-freeze
         const QString file_name = QString("frozen_%1.wav").arg(QString::fromStdString(tid));
         const QString abs_path = frozen_dir.filePath(file_name);
@@ -1657,12 +1746,19 @@ void MainWindow::onFreezeMidiTracks() {
         ++done;
     }
 
+    if (ui_was_running) ui_timer_->start();
+    dlg.close();
     reloadEngineAndUi();
-    QMessageBox::information(
-        this, "Freeze Complete",
-        QString("Rendered %1 track(s) to audio under assets/audio/frozen/. "
-                "Original MIDI tracks are muted (unmute to edit again).")
-            .arg(done));
+    if (cancelled) {
+        statusBar()->showMessage(
+            QStringLiteral("フリーズをキャンセルしました (%1/%2 完了)").arg(done).arg(total), 4000);
+    } else {
+        QMessageBox::information(
+            this, "Freeze Complete",
+            QString("Rendered %1 track(s) to audio under assets/audio/frozen/. "
+                    "Original MIDI tracks are muted (unmute to edit again).")
+                .arg(done));
+    }
 }
 
 void MainWindow::applyInstrumentToAllMidiTracks() {
@@ -1709,26 +1805,32 @@ void MainWindow::freezeSingleTrack(const std::string& track_id) {
     opt.block_size = 512;
     opt.file_format = AudioFileFormat::WavFloat32;
 
-    QProgressDialog prog(
-        QString("Freezing track: %1").arg(QString::fromStdString(tname)),
-        QString(), 0, 1000, this);
-    prog.setWindowModality(Qt::WindowModal);
-    prog.setMinimumDuration(0);
-    prog.setValue(0);
+    SplashProgressDialog dlg(this, QStringLiteral("フリーズ: ") +
+                                       QString::fromStdString(tname));
 
     AudioBuffer buf;
     QElapsedTimer progTimer;
     progTimer.start();
-    Result rr = engine_.renderOffline(buf, opt, [&prog, &progTimer](double p) {
+    Result rr = engine_.renderOffline(buf, opt, [&dlg, &progTimer](double p) {
         // Throttle GUI pumping: renderOffline calls back per block, and
         // processEvents() on every block starves the render itself.
         if (progTimer.elapsed() < 100) return;
         progTimer.restart();
-        prog.setValue(static_cast<int>(std::clamp(p, 0.0, 1.0) * 1000.0));
+        dlg.setProgress(static_cast<int>(std::clamp(p, 0.0, 1.0) * 1000.0),
+                        QStringLiteral("レンダリング中... %1%")
+                            .arg(static_cast<int>(std::clamp(p, 0.0, 1.0) * 100.0)));
         QApplication::processEvents();
     });
-    prog.close();
     if (ui_was_running) ui_timer_->start();
+    if (rr) {
+        dlg.setWaveform(buf);
+        dlg.setProgress(1000, QStringLiteral("書き込み中..."));
+        QApplication::processEvents();
+    }
+    if (dlg.cancelled) {
+        statusBar()->showMessage(QStringLiteral("フリーズをキャンセルしました"), 3000);
+        return;
+    }
     if (!rr) {
         QMessageBox::warning(this, "Freeze",
                              QString("Failed to render track %1:\n%2")
@@ -2469,42 +2571,42 @@ void MainWindow::rebuildTrackListUi() {
             if (Track* t = project_.findTrack(id.toStdString())) t->mute = m;
             engine_.setTrackMute(id.toStdString(), m);
         });
-        connect(row, &TrackRowWidget::soloToggled, this, [this](const QString& id, bool s) {
-            if (Track* t = project_.findTrack(id.toStdString())) t->solo = s;
-            engine_.setTrackSolo(id.toStdString(), s);
+        connect(row, &TrackRowWidget::selectToggled, this, [this](const QString& id, bool s) {
+            if (Track* t = project_.findTrack(id.toStdString())) t->selected = s;
+            engine_.setTrackSelected(id.toStdString(), s);
         });
-        connect(row, &TrackRowWidget::exclusiveSoloRequested, this, [this](const QString& id) {
+        connect(row, &TrackRowWidget::exclusiveSelectRequested, this, [this](const QString& id) {
             const std::string tid = id.toStdString();
-            // Already the only soloed track -> clear all solos; otherwise
-            // make this the only soloed (and unmuted) track.
+            // Already the only selected track -> clear all selection;
+            // otherwise select only this track (and unmute it).
             bool only_this = true;
             for (const auto& t : project_.tracks) {
-                if (t.solo && t.id != tid) only_this = false;
+                if (t.selected && t.id != tid) only_this = false;
             }
             Track* self = project_.findTrack(tid);
-            if (only_this && self && self->solo) {
+            if (only_this && self && self->selected) {
                 for (auto& t : project_.tracks) {
-                    t.solo = false;
-                    engine_.setTrackSolo(t.id, false);
+                    t.selected = false;
+                    engine_.setTrackSelected(t.id, false);
                 }
             } else {
                 for (auto& t : project_.tracks) {
                     const bool on = (t.id == tid);
-                    t.solo = on;
-                    engine_.setTrackSolo(t.id, on);
+                    t.selected = on;
+                    engine_.setTrackSelected(t.id, on);
                     if (on && t.mute) {
                         t.mute = false;
                         engine_.setTrackMute(t.id, false);
                     }
                 }
             }
-            int solo_count = 0;
-            for (const auto& t : project_.tracks) if (t.solo) ++solo_count;
+            int selected_count = 0;
+            for (const auto& t : project_.tracks) if (t.selected) ++selected_count;
             for (TrackRowWidget* r : track_rows_) {
                 const Track* t = project_.findTrack(r->trackId());
                 if (!t) continue;
-                r->setSoloChecked(t->solo);
-                r->setSingleChecked(t->solo && solo_count == 1);
+                r->setSelectChecked(t->selected);
+                r->setSingleChecked(t->selected && selected_count == 1);
                 r->setMuteChecked(t->mute);
             }
         });

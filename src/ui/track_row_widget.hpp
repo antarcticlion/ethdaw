@@ -27,7 +27,7 @@ public:
 
     std::string trackId() const { return track_id_; }
     MeterWidget* meter() const { return meter_; }
-    void setSoloChecked(bool on);
+    void setSelectChecked(bool on);
     void setSingleChecked(bool on);
     void setBankPatchText(const QString& text);
     void setMuteChecked(bool on);
@@ -37,8 +37,8 @@ signals:
     void volumeChanged(const QString& track_id, float db);
     void panChanged(const QString& track_id, float pan_x, float pan_y);
     void muteToggled(const QString& track_id, bool muted);
-    void soloToggled(const QString& track_id, bool soloed);
-    void exclusiveSoloRequested(const QString& track_id);
+    void selectToggled(const QString& track_id, bool selected);
+    void exclusiveSelectRequested(const QString& track_id);
     void midiChannelChanged(const QString& track_id, int channel);
     void instrumentChanged(const QString& track_id, const QString& inst_id);
     void openEditorRequested(const QString& track_id, const QString& editor_kind);
@@ -65,7 +65,7 @@ private:
     QSlider* pan_x_slider_ = nullptr;
     QSlider* pan_y_slider_ = nullptr;
     QPushButton* mute_btn_ = nullptr;
-    QPushButton* solo_btn_ = nullptr;
+    QPushButton* select_btn_ = nullptr;
     QPushButton* single_btn_ = nullptr;
     QLabel* bank_patch_label_ = nullptr;
     QString bank_patch_cache_;

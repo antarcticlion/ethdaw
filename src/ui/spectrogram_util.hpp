@@ -36,6 +36,9 @@ SpectrogramData computeSpectrogramFromMono(const std::vector<float>& mono, int s
 // Inferno-like gradient lookup for a normalized magnitude in [0,1].
 QColor spectrogramColor(float v);
 
+// Mono peak waveform thumbnail (used by export/freeze progress dialogs).
+QImage renderMonoWaveformImage(const AudioBuffer& buf, int w, int h);
+
 // Render the spectrogram for [start_sec, end_sec] into a w x h RGB888 image
 // (log-frequency axis, 20 Hz .. Nyquist).
 QImage renderSpectrogramImage(const SpectrogramData& d, double start_sec, double end_sec,

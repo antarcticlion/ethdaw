@@ -33,6 +33,7 @@ private:
     QComboBox* track_combo_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QLabel* status_label_ = nullptr;
+    QLabel* thumb_lbl_ = nullptr;
     QPushButton* export_btn_ = nullptr;
 };
 

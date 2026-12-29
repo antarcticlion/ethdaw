@@ -82,28 +82,28 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     );
     r1->addWidget(mute_btn_);
 
-    solo_btn_ = new QPushButton("S", this);
-    solo_btn_->setCheckable(true);
-    solo_btn_->setChecked(track.solo);
-    solo_btn_->setToolTip("Solo（Ctrl/Shift+クリックでこのトラックだけ再生）");
-    solo_btn_->installEventFilter(this);
-    solo_btn_->setFixedSize(22, 20);
-    solo_btn_->setStyleSheet(
+    select_btn_ = new QPushButton("S", this);
+    select_btn_->setCheckable(true);
+    select_btn_->setChecked(track.selected);
+    select_btn_->setToolTip("Select（書き出し・フリーズ対象。選択中は再生もこのトラックのみ。Ctrl/Shift+クリックでこのトラックだけ選択）");
+    select_btn_->installEventFilter(this);
+    select_btn_->setFixedSize(22, 20);
+    select_btn_->setStyleSheet(
         "QPushButton { background: #363C46; font-weight: bold; }"
         "QPushButton:checked { background: #F0AD4E; color: #111; }"
     );
-    r1->addWidget(solo_btn_);
+    r1->addWidget(select_btn_);
 
     single_btn_ = new QPushButton(QStringLiteral("\u25B61"), this);
     single_btn_->setCheckable(true);
-    single_btn_->setToolTip("このトラックだけ再生（単体再生）");
+    single_btn_->setToolTip("このトラックだけ選択して再生（単体再生）");
     single_btn_->setFixedSize(28, 20);
     single_btn_->setStyleSheet(
         "QPushButton { background: #363C46; font-weight: bold; }"
         "QPushButton:checked { background: #3FA46A; color: white; }"
     );
     connect(single_btn_, &QPushButton::clicked, this, [this]() {
-        emit exclusiveSoloRequested(QString::fromStdString(track_id_));
+        emit exclusiveSelectRequested(QString::fromStdString(track_id_));
     });
     r1->addWidget(single_btn_);
 
@@ -288,18 +288,18 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     connect(mute_btn_, &QPushButton::toggled, this, [this](bool on) {
         emit muteToggled(QString::fromStdString(track_id_), on);
     });
-    connect(solo_btn_, &QPushButton::toggled, this, [this](bool on) {
-        emit soloToggled(QString::fromStdString(track_id_), on);
+    connect(select_btn_, &QPushButton::toggled, this, [this](bool on) {
+        emit selectToggled(QString::fromStdString(track_id_), on);
     });
     connect(del_btn, &QPushButton::clicked, this, [this]() {
         emit removeTrackRequested(QString::fromStdString(track_id_));
     });
 }
 
-void TrackRowWidget::setSoloChecked(bool on) {
-    if (!solo_btn_) return;
-    const QSignalBlocker blocker(solo_btn_);
-    solo_btn_->setChecked(on);
+void TrackRowWidget::setSelectChecked(bool on) {
+    if (!select_btn_) return;
+    const QSignalBlocker blocker(select_btn_);
+    select_btn_->setChecked(on);
 }
 
 void TrackRowWidget::setSingleChecked(bool on) {
@@ -432,12 +432,12 @@ bool TrackRowWidget::eventFilter(QObject* watched, QEvent* event) {
             return true; // swallow while dragging the color bar
         }
     }
-    if (watched == solo_btn_ && event->type() == QEvent::MouseButtonPress) {
+    if (watched == select_btn_ && event->type() == QEvent::MouseButtonPress) {
         auto* me = static_cast<QMouseEvent*>(event);
         if (me->button() == Qt::LeftButton &&
             (me->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
-            emit exclusiveSoloRequested(QString::fromStdString(track_id_));
-            return true; // swallow: exclusive solo replaces the normal toggle
+            emit exclusiveSelectRequested(QString::fromStdString(track_id_));
+            return true; // swallow: exclusive select replaces the normal toggle
         }
     }
     return QWidget::eventFilter(watched, event);

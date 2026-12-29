@@ -72,6 +72,9 @@ private slots:
 
     void onAddMidiTrack();
     void onFreezeMidiTracks();
+    void onFreezeSelectedTracks();
+    void freezeTracks(const std::vector<std::pair<std::string, std::string>>& targets,
+                      const QString& confirm_title);
     void freezeSingleTrack(const std::string& track_id);
     void applyInstrumentToAllMidiTracks();
     void onAddAudioTrack();

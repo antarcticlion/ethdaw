@@ -34,6 +34,7 @@ struct ExportOptions {
     bool downmix_to_stereo = false;     // If true, bounce ITU-R stereo downmix instead of master bus layout
     DownmixOptions downmix_options;
     std::string only_track_id;          // If non-empty, render only this track (others muted for the bounce)
+    std::vector<std::string> only_track_ids; // If non-empty, render only these tracks
     bool normalize_peak = false;        // Optional peak normalization
     float normalize_target_db = -0.3f;
     bool soft_limiter = false;          // Optional tanh soft-clip safety limiter
@@ -134,7 +135,8 @@ public:
     // Per-track muted tracks stay muted even when this is released.
     void setMuteAll(bool on) { mute_all_.store(on, std::memory_order_relaxed); }
     bool muteAll() const { return mute_all_.load(std::memory_order_relaxed); }
-    void setTrackSolo(const std::string& track_id, bool solo);
+    void setTrackSelected(const std::string& track_id, bool selected);
+    void setTrackSolo(const std::string& track_id, bool solo) { setTrackSelected(track_id, solo); }
     void setMasterVolumeDb(float db);
 
     // Transport control

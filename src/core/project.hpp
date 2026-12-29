@@ -71,7 +71,7 @@ struct Track {
     float pan_y = 1.0f;      // -1.0 (Rear) .. +1.0 (Front) for surround panning
     float lfe_send_db = -120.0f;
     bool mute = false;
-    bool solo = false;
+    bool selected = false; // Select (S): audition set + export/freeze target
 
     // MIDI track fields (1 track = 1 MIDI CH + 1 InstrumentSlot)
     std::string midi_file;     // Relative path to external SMF (e.g. "assets/midi/song.mid")

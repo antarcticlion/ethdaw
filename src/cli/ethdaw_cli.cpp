@@ -92,7 +92,7 @@ int cmdInfo(const std::string& path) {
                       << ", " << trk.clips.size() << " clip(s))";
         }
         std::cout << " | vol=" << trk.volume_db << "dB pan=(" << trk.pan_x << "," << trk.pan_y << ")"
-                  << (trk.mute ? " [M]" : "") << (trk.solo ? " [S]" : "") << "\n";
+                  << (trk.mute ? " [M]" : "") << (trk.selected ? " [S]" : "") << "\n";
     }
     return 0;
 }
