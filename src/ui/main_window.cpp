@@ -1493,6 +1493,11 @@ void MainWindow::openFxChainDialog(const std::string& track_id) {
     if (trk) trk->fx_slots = edited;
     else project_.master_bus.fx_slots = edited;
     reloadEngineAndUi();
+
+    const int pending = dlg.pendingEditorIndex();
+    if (pending >= 0 && pending < static_cast<int>(edited.size())) {
+        openFxEditor(edited[static_cast<size_t>(pending)].id);
+    }
 }
 
 QWidget* MainWindow::openInstrumentEditor(const QString& track_id) {

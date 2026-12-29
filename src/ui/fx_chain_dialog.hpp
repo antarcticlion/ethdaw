@@ -24,6 +24,10 @@ public:
                   QWidget* parent = nullptr);
 
     std::vector<FxSlot> chain() const { return chain_; }
+    // Index of the slot whose editor was requested while newly added
+    // (id not yet assigned / not yet in engine); the caller applies the
+    // chain on accept and then opens that slot's editor.
+    int pendingEditorIndex() const { return pending_editor_index_; }
     void setEditorCallback(std::function<void(const std::string& fx_id)> cb) {
         editor_cb_ = std::move(cb);
     }
@@ -36,6 +40,7 @@ private:
     std::vector<FxSlot> chain_;
     std::vector<Vst3PluginInfo> available_;
     std::function<void(const std::string&)> editor_cb_;
+    int pending_editor_index_ = -1;
 
     QListWidget* chain_list_ = nullptr;
     QListWidget* avail_list_ = nullptr;

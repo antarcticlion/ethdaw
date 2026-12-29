@@ -78,8 +78,14 @@ FxChainDialog::FxChainDialog(const QString& title,
         const int idx = chain_list_->currentRow();
         if (idx < 0 || idx >= static_cast<int>(chain_.size())) return;
         const std::string& id = chain_[static_cast<size_t>(idx)].id;
-        if (id.empty()) return; // not yet applied to the engine
         syncEnabledFromList();
+        if (id.empty()) {
+            // Newly added slot: not in the engine yet. Close as accepted
+            // so the caller applies the chain, then opens this editor.
+            pending_editor_index_ = idx;
+            accept();
+            return;
+        }
         if (editor_cb_) editor_cb_(id);
     });
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {

@@ -119,6 +119,7 @@ int main(int argc, char* argv[]) {
 
 
 
+
     if (!screenshot_out.isEmpty() || !midi_screenshot_out.isEmpty() ||
         !wave_screenshot_out.isEmpty() || !vst_screenshot_out.isEmpty() ||
         !vst_native_screenshot_out.isEmpty()) {
