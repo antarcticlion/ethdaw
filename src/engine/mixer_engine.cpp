@@ -241,7 +241,11 @@ std::string MixerEngine::instrumentDisplayName(const std::string& instrument_id)
 }
 
 std::string MixerEngine::instrumentChannelLabel(const std::string& instrument_id, int channel) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    // try_lock: this is called from the GUI tick timer, which can fire
+    // (via processEvents in progress callbacks) while an offline render
+    // on the same thread already holds mutex_ -- a plain lock deadlocks.
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return "";
     auto it = instruments_.find(instrument_id);
     if (it == instruments_.end() || !it->second) return "";
     return it->second->channelBankPatchLabel(channel);

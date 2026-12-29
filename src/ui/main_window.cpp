@@ -798,8 +798,14 @@ void MainWindow::onCreateDemoDialog() {
 
 void MainWindow::onExportAudio() {
     engine_.pause();
+    // Stop the UI tick timer while the (modal) export dialog renders:
+    // its progress callback pumps events, and onUiTick engine calls
+    // would re-enter mutex_ already held by the render (deadlock).
+    const bool ui_was_running = ui_timer_ && ui_timer_->isActive();
+    if (ui_timer_) ui_timer_->stop();
     ExportDialog dlg(&engine_, this);
     dlg.exec();
+    if (ui_was_running) ui_timer_->start();
 }
 
 void MainWindow::onAddMidiTrack() {

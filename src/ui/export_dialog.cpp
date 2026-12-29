@@ -1,4 +1,5 @@
 #include "ui/export_dialog.hpp"
+#include <QElapsedTimer>
 
 #include <QApplication>
 #include <QFileDialog>
@@ -133,7 +134,13 @@ void ExportDialog::onExport() {
         QApplication::processEvents(); // paint before the blocking render
     }
 
-    Result r = engine_->exportToFile(path.toStdString(), opt, [this](double p) {
+    QElapsedTimer progTimer;
+    progTimer.start();
+    Result r = engine_->exportToFile(path.toStdString(), opt, [this, &progTimer](double p) {
+        // Throttle GUI pumping (per-block callbacks + processEvents each
+        // time starve/heavily churn the render).
+        if (progTimer.elapsed() < 100) return;
+        progTimer.restart();
         progress_->setValue(static_cast<int>(p * 100.0));
         QApplication::processEvents();
     });
