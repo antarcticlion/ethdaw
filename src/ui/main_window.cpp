@@ -1339,6 +1339,17 @@ void MainWindow::onExportSpectrogramVideo() {
     const std::vector<std::string> ch_names = channelNames(mix.layout, mix.numChannels());
     constexpr double kSegSec = 30.0;
     const int nseg = std::max(1, static_cast<int>(std::ceil(duration / kSegSec)));
+    // Dense hop 128 normally; widen it just enough to bound precomputed
+    // segment-image memory (~512 MB) on very long / many-channel exports.
+    int hop = 128;
+    {
+        const double est_bytes = static_cast<double>(mix.numFrames()) / hop *
+                                 vsize.height() * nch * 3.0;
+        constexpr double kMaxSegBytes = 512.0 * 1024 * 1024;
+        if (est_bytes > kMaxSegBytes) {
+            hop = static_cast<int>(std::ceil(128.0 * est_bytes / kMaxSegBytes));
+        }
+    }
     auto compute_segment_image = [&](int c, int seg) -> QImage {
         const int64_t s0 =
             static_cast<int64_t>(std::llround(seg * kSegSec * mix.sample_rate));
@@ -1349,18 +1360,16 @@ void MainWindow::onExportSpectrogramVideo() {
         const float* ch = mix.channels[static_cast<size_t>(c)].data();
         std::vector<float> segmono(ch + s0, ch + s1);
         const SpectrogramData sd =
-            computeSpectrogramFromMono(segmono, mix.sample_rate, 4096, 128);
+            computeSpectrogramFromMono(segmono, mix.sample_rate, 4096, hop);
         if (sd.frames <= 0) return QImage();
         return renderSpectrogramImage(sd, 0.0, sd.durationSeconds(), sd.frames,
                                       band_heights[static_cast<size_t>(c)]);
     };
-    const double est_bytes = static_cast<double>(mix.numFrames()) / 128.0 *
-                             vsize.height() * nch * 3.0;
-    const bool precompute = est_bytes <= 512.0 * 1024 * 1024;
     std::vector<std::vector<QImage>> seg_images;
-    struct SegCache { int seg = -1; QImage img; };
-    std::vector<SegCache> seg_caches(static_cast<size_t>(nch));
-    if (precompute) {
+    {
+        // All segments are computed before encoding starts (progress
+        // 32%..56%), so the encode loop itself never stalls on STFT work.
+        (void)0;
         seg_images.assign(static_cast<size_t>(nch),
                           std::vector<QImage>(static_cast<size_t>(nseg)));
         int done = 0;
@@ -1384,20 +1393,10 @@ void MainWindow::onExportSpectrogramVideo() {
     }
     static const QImage kEmptyImage;
     auto get_segment_image = [&](int c, int seg) -> const QImage& {
-        if (precompute) {
-            if (c >= 0 && seg >= 0 && c < nch && seg < nseg) {
-                return seg_images[static_cast<size_t>(c)][static_cast<size_t>(seg)];
-            }
-            return kEmptyImage;
+        if (c >= 0 && seg >= 0 && c < nch && seg < nseg) {
+            return seg_images[static_cast<size_t>(c)][static_cast<size_t>(seg)];
         }
-        SegCache& cache = seg_caches[static_cast<size_t>(c)];
-        if (cache.seg != seg) {
-            status_lbl->setText(QStringLiteral("スペクトログラムを計算中 (ch %1)...").arg(c + 1));
-            QCoreApplication::processEvents();
-            cache.seg = seg;
-            cache.img = compute_segment_image(c, seg);
-        }
-        return cache.img;
+        return kEmptyImage;
     };
 
     // 3) Encode frames through ffmpeg stdin (FFV1 video + FLAC audio in MKV)

@@ -1,6 +1,7 @@
 #include "ui/spectrogram_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 
@@ -81,8 +82,12 @@ SpectrogramData computeSpectrogramFromMono(const std::vector<float>& mono, int s
         }
     }
     if (peak <= 0.0f) return d;
+    // -90 dB floor: most bins are quiet, skip the log10 for them entirely.
+    const float thresh = peak * 3.1622776e-5f;
     for (size_t i = 0; i < mag.size(); ++i) {
-        const float db = 20.0f * std::log10(mag[i] / peak + 1e-12f);
+        const float m = mag[i];
+        if (m <= thresh) { d.db[i] = 0.0f; continue; }
+        const float db = 20.0f * std::log10(m / peak);
         d.db[i] = std::clamp((db + 90.0f) / 90.0f, 0.0f, 1.0f);
     }
     return d;
@@ -133,6 +138,18 @@ QImage renderSpectrogramImage(const SpectrogramData& d, double start_sec, double
         row_bin[static_cast<size_t>(y)] = std::clamp(bin, 1, d.bins - 1);
     }
 
+    // 256-entry gradient LUT written straight into the scanlines:
+    // QImage::setPixelColor per pixel is far too slow for segment images.
+    static const std::array<std::array<unsigned char, 3>, 256> kLut = []() {
+        std::array<std::array<unsigned char, 3>, 256> t{};
+        for (int i = 0; i < 256; ++i) {
+            const QColor c = spectrogramColor(static_cast<float>(i) / 255.0f);
+            t[static_cast<size_t>(i)] = {static_cast<unsigned char>(c.red()),
+                                         static_cast<unsigned char>(c.green()),
+                                         static_cast<unsigned char>(c.blue())};
+        }
+        return t;
+    }();
     const double span = end_sec - start_sec;
     for (int x = 0; x < w; ++x) {
         const double t = start_sec + (static_cast<double>(x) + 0.5) /
@@ -141,7 +158,13 @@ QImage renderSpectrogramImage(const SpectrogramData& d, double start_sec, double
         frame = std::clamp(frame, 0, d.frames - 1);
         const float* row = &d.db[static_cast<size_t>(frame) * static_cast<size_t>(d.bins)];
         for (int y = 0; y < h; ++y) {
-            img.setPixelColor(x, y, spectrogramColor(row[row_bin[static_cast<size_t>(y)]]));
+            const float v = row[row_bin[static_cast<size_t>(y)]];
+            const int idx = std::clamp(static_cast<int>(v * 255.99f), 0, 255);
+            unsigned char* line = img.scanLine(y);
+            const auto& rgb = kLut[static_cast<size_t>(idx)];
+            line[x * 3 + 0] = rgb[0];
+            line[x * 3 + 1] = rgb[1];
+            line[x * 3 + 2] = rgb[2];
         }
     }
     return img;
