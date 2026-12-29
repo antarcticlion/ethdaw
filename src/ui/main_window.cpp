@@ -1107,14 +1107,16 @@ void MainWindow::onExportSpectrogramVideo() {
         if (!p.isEmpty()) path_edit->setText(p);
     });
     auto* res_combo = new QComboBox(&dlg);
+    res_combo->addItem(QStringLiteral("640x480"), QSize(640, 480));
     res_combo->addItem(QStringLiteral("1280x720"), QSize(1280, 720));
     res_combo->addItem(QStringLiteral("1920x1080"), QSize(1920, 1080));
+    res_combo->setCurrentIndex(1);
     form->addRow(QStringLiteral("解像度"), res_combo);
     auto* win_spin = new QSpinBox(&dlg);
-    win_spin->setRange(3, 60);
-    win_spin->setValue(10);
+    win_spin->setRange(1, 60);
+    win_spin->setValue(1);
     win_spin->setSuffix(QStringLiteral(" 秒"));
-    form->addRow(QStringLiteral("表示時間幅"), win_spin);
+    form->addRow(QStringLiteral("更新間隔（秒/ページ）"), win_spin);
     auto* fps_spin = new QSpinBox(&dlg);
     fps_spin->setRange(15, 60);
     fps_spin->setValue(30);
@@ -1132,7 +1134,7 @@ void MainWindow::onExportSpectrogramVideo() {
     if (out_path.isEmpty()) return;
     if (!out_path.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive)) out_path += ".mkv";
     const QSize vsize = res_combo->currentData().toSize();
-    const double win_sec = static_cast<double>(win_spin->value());
+    const double page_sec = static_cast<double>(win_spin->value());
     const int fps = fps_spin->value();
     const bool with_audio = audio_chk->isChecked();
 
@@ -1190,20 +1192,38 @@ void MainWindow::onExportSpectrogramVideo() {
         }
     }
 
-    // 2) Spectrogram strip for the full timeline (width capped at 16000 px)
+    // 2) Per-channel spectrogram strips (width capped at 16000 px each);
+    //    the frame is split into one horizontal band per master channel.
     prog.setLabelText(QStringLiteral("スペクトログラムを計算中..."));
     prog.setValue(320);
-    int hop = 512;
-    const int est_frames = static_cast<int>(mix.numFrames()) / hop + 1;
-    if (est_frames > 16000) hop *= (est_frames + 15999) / 16000;
-    const SpectrogramData sd = computeSpectrogram(mix, 2048, hop);
-    if (sd.frames <= 0) {
+    const int nch = static_cast<int>(mix.numChannels());
+    if (nch <= 0) {
         restore_timer();
         QMessageBox::warning(this, QStringLiteral("スペクトログラム動画"),
                              QStringLiteral("スペクトログラムを計算できませんでした。"));
         return;
     }
-    const QImage strip = renderSpectrogramImage(sd, 0.0, duration, sd.frames, vsize.height());
+    int hop = 512;
+    const int est_frames = static_cast<int>(mix.numFrames()) / hop + 1;
+    if (est_frames > 16000) hop *= (est_frames + 15999) / 16000;
+    std::vector<int> band_heights(static_cast<size_t>(nch), vsize.height() / nch);
+    band_heights.back() = vsize.height() - (vsize.height() / nch) * (nch - 1);
+    std::vector<QImage> strips;
+    strips.reserve(static_cast<size_t>(nch));
+    for (int c = 0; c < nch; ++c) {
+        const SpectrogramData sd =
+            computeSpectrogramFromMono(mix.channels[static_cast<size_t>(c)], mix.sample_rate,
+                                       2048, hop);
+        if (sd.frames <= 0) {
+            restore_timer();
+            QMessageBox::warning(this, QStringLiteral("スペクトログラム動画"),
+                                 QStringLiteral("スペクトログラムを計算できませんでした。"));
+            return;
+        }
+        strips.push_back(renderSpectrogramImage(sd, 0.0, duration, sd.frames,
+                                                band_heights[static_cast<size_t>(c)]));
+    }
+    const std::vector<std::string> ch_names = channelNames(mix.layout, mix.numChannels());
 
     // 3) Encode frames through ffmpeg stdin (FFV1 video + FLAC audio in MKV)
     prog.setLabelText(QStringLiteral("動画をエンコード中 (FFV1)..."));
@@ -1243,29 +1263,52 @@ void MainWindow::onExportSpectrogramVideo() {
     for (int f = 0; f < total; ++f) {
         if (prog.wasCanceled()) { cancelled = true; break; }
         const double t = static_cast<double>(f) / static_cast<double>(fps);
-        const double w0 = std::max(0.0, t - win_sec);
+        // Page-flip update: the display advances one screenful every page_sec.
+        const double page_start = std::floor(t / page_sec) * page_sec;
+        const int phx = std::clamp(
+            static_cast<int>((t - page_start) / page_sec * vsize.width()),
+            0, vsize.width() - 1);
         QImage frame(vsize.width(), vsize.height(), QImage::Format_RGB888);
         frame.fill(QColor(0, 0, 4));
         {
             QPainter p(&frame);
-            const double sx0 = w0 / duration * strip.width();
-            const double sx1 = t / duration * strip.width();
-            const int dst_w = std::clamp(
-                static_cast<int>((sx1 - sx0) / strip.width() * vsize.width()),
-                1, vsize.width());
-            QRect src(static_cast<int>(sx0), 0,
-                      std::max(1, static_cast<int>(sx1 - sx0)), strip.height());
-            src &= strip.rect();
-            p.drawImage(QRect(0, 0, dst_w, vsize.height()), strip, src);
-            const int phx = std::min(vsize.width() - 2, std::max(0, dst_w - 2));
+            int y = 0;
+            for (int c = 0; c < nch; ++c) {
+                const QImage& strip = strips[static_cast<size_t>(c)];
+                const int bh = band_heights[static_cast<size_t>(c)];
+                const QRect band(0, y, vsize.width(), bh);
+                const double sx0 = page_start / duration * strip.width();
+                const double sx1 = std::min(page_start + page_sec, duration) /
+                                   duration * strip.width();
+                if (sx1 > sx0 && !strip.isNull()) {
+                    QRect src(static_cast<int>(sx0), 0,
+                              std::max(1, static_cast<int>(sx1 - sx0)), strip.height());
+                    src &= strip.rect();
+                    p.drawImage(band, strip, src);
+                } else {
+                    p.fillRect(band, QColor(0, 0, 4));
+                }
+                if (c < static_cast<int>(ch_names.size())) {
+                    p.fillRect(8, y + 5, 76, 20, QColor(0, 0, 0, 150));
+                    p.setPen(QColor(230, 230, 230));
+                    p.setFont(QFont(QStringLiteral("Sans"), 10));
+                    p.drawText(QRect(13, y + 5, 70, 20), Qt::AlignVCenter | Qt::AlignLeft,
+                               QString::fromStdString(ch_names[static_cast<size_t>(c)]));
+                }
+                y += bh;
+                if (c + 1 < nch) {
+                    p.setPen(QColor(70, 76, 88));
+                    p.drawLine(0, y - 1, vsize.width(), y - 1);
+                }
+            }
             p.setPen(QPen(QColor(235, 77, 75), 2));
             p.drawLine(phx, 0, phx, vsize.height());
-            p.fillRect(8, 8, 360, 26, QColor(0, 0, 0, 160));
+            p.fillRect(vsize.width() - 368, 8, 360, 26, QColor(0, 0, 0, 160));
             p.setPen(QColor(230, 230, 230));
             p.setFont(QFont(QStringLiteral("Sans"), 11));
-            p.drawText(QRect(14, 8, 350, 26), Qt::AlignVCenter | Qt::AlignLeft,
-                       fmtTime(t) + " / " + fmtTime(duration) + "  " +
-                           QString::fromStdString(project_.name));
+            p.drawText(QRect(vsize.width() - 362, 8, 350, 26),
+                       Qt::AlignVCenter | Qt::AlignRight,
+                       fmtTime(t) + " / " + fmtTime(duration));
         }
         const qint64 written = proc.write(reinterpret_cast<const char*>(frame.constBits()),
                                           frame.sizeInBytes());
