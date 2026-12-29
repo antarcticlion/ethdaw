@@ -1065,7 +1065,14 @@ void MainWindow::onExportAudio() {
 }
 
 void MainWindow::onExportSpectrogramVideo() {
-    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty()) {
+        // Fallback: ffmpeg placed next to the Ethdaw executable
+        const QString app_dir = QCoreApplication::applicationDirPath();
+        for (const QString& cand : {app_dir + "/ffmpeg.exe", app_dir + "/ffmpeg"}) {
+            if (QFileInfo::exists(cand)) { ffmpeg = cand; break; }
+        }
+    }
     if (ffmpeg.isEmpty()) {
         QMessageBox::critical(
             this, QStringLiteral("ffmpeg が見つかりません"),
