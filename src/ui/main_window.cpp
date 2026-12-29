@@ -1214,6 +1214,8 @@ void MainWindow::onExportSpectrogramVideo() {
     auto get_segment_image = [&](int c, int seg) -> const QImage& {
         SegCache& cache = seg_caches[static_cast<size_t>(c)];
         if (cache.seg != seg) {
+            prog.setLabelText(QStringLiteral("スペクトログラムを計算中 (ch %1)...").arg(c + 1));
+            QCoreApplication::processEvents();
             cache.seg = seg;
             cache.img = QImage();
             const int64_t s0 = static_cast<int64_t>(std::llround(seg * kSegSec * mix.sample_rate));
@@ -1270,6 +1272,7 @@ void MainWindow::onExportSpectrogramVideo() {
     };
     bool cancelled = false;
     bool failed = false;
+    QString err_tail; // ffmpeg stderr ring buffer (diagnostics on failure)
     for (int f = 0; f < total; ++f) {
         if (prog.wasCanceled()) { cancelled = true; break; }
         const double t = static_cast<double>(f) / static_cast<double>(fps);
@@ -1338,11 +1341,24 @@ void MainWindow::onExportSpectrogramVideo() {
         const qint64 written = proc.write(reinterpret_cast<const char*>(frame.constBits()),
                                           frame.sizeInBytes());
         if (written < 0) { failed = true; break; }
-        if ((f & 15) == 0) {
-            proc.waitForBytesWritten(200);
-            prog.setValue(320 + static_cast<int>(680.0 * f / total));
+        // Drain ffmpeg's stderr continuously: its per-frame progress output
+        // would otherwise fill the pipe and stall the encoder mid-stream.
+        err_tail += QString::fromUtf8(proc.readAllStandardError());
+        if (err_tail.size() > 16384) err_tail.remove(0, err_tail.size() - 16384);
+        // Backpressure: pace generation to encoder consumption instead of
+        // buffering unbounded video data in memory.
+        while (proc.bytesToWrite() > 16 * 1024 * 1024) {
+            proc.waitForBytesWritten(100);
+            err_tail += QString::fromUtf8(proc.readAllStandardError());
+            if (err_tail.size() > 16384) err_tail.remove(0, err_tail.size() - 16384);
             QCoreApplication::processEvents();
+            if (prog.wasCanceled()) { cancelled = true; break; }
         }
+        if (cancelled) break;
+        prog.setValue(320 + static_cast<int>(680.0 * f / total));
+        prog.setLabelText(QStringLiteral("動画をエンコード中... %1 / %2 フレーム")
+                              .arg(f + 1).arg(total));
+        if ((f & 7) == 0) QCoreApplication::processEvents();
     }
 
     if (cancelled) {
@@ -1356,7 +1372,8 @@ void MainWindow::onExportSpectrogramVideo() {
     proc.closeWriteChannel();
     if (failed || !proc.waitForFinished(-1) || proc.exitCode() != 0) {
         restore_timer();
-        const QString err = QString::fromUtf8(proc.readAllStandardError()).left(2000);
+        const QString err =
+            (err_tail + QString::fromUtf8(proc.readAllStandardError())).right(2000);
         QMessageBox::critical(this, QStringLiteral("動画書き出しに失敗"),
                               QStringLiteral("ffmpeg エラー:\n") + err);
         return;
