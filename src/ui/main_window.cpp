@@ -954,6 +954,23 @@ bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
     return true;
 }
 
+void MainWindow::ensureVst3StateFiles() {
+    // Every VST3 instrument/FX slot must reference a .vststate asset so its
+    // current parameters are written on save and restored on load. Slots
+    // from older projects (or created without one) get the default path;
+    // the engine assigns the same default when saving states directly.
+    auto fix = [](std::string& state_file, const std::string& id) {
+        if (state_file.empty()) state_file = "assets/states/" + id + ".vststate";
+    };
+    for (auto& slot : project_.instruments) {
+        if (slot.type == InstrumentType::Vst3) fix(slot.state_file, slot.id);
+    }
+    for (auto& fx : project_.master_bus.fx_slots) fix(fx.state_file, fx.id);
+    for (auto& trk : project_.tracks) {
+        for (auto& fx : trk.fx_slots) fix(fx.state_file, fx.id);
+    }
+}
+
 void MainWindow::onSaveProject() {
     if (current_project_path_.empty()) {
         onSaveProjectAs();
@@ -976,6 +993,7 @@ void MainWindow::onSaveProject() {
             }
         }
     }
+    ensureVst3StateFiles();
     Result vsr = engine_.saveAllVst3States();
     if (!vsr) {
         QMessageBox::warning(this, "VST3 State Save Warning", QString::fromStdString(vsr.error));

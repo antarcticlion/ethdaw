@@ -331,8 +331,11 @@ Result MixerEngine::loadInstrumentState(const std::string& instrument_id, const 
 
 Result MixerEngine::saveAllVst3States() {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& slot : project_.instruments) {
-        if (slot.type != InstrumentType::Vst3 || slot.state_file.empty()) continue;
+    for (auto& slot : project_.instruments) {
+        if (slot.type != InstrumentType::Vst3) continue;
+        if (slot.state_file.empty()) {
+            slot.state_file = "assets/states/" + slot.id + ".vststate";
+        }
         auto it = instruments_.find(slot.id);
         if (it == instruments_.end() || !it->second || !it->second->isVst3()) continue;
 
@@ -343,9 +346,11 @@ Result MixerEngine::saveAllVst3States() {
             if (!r) return r;
         }
     }
-    auto saveFxList = [&](const std::vector<FxSlot>& slots) -> Result {
-        for (const auto& slot : slots) {
-            if (slot.state_file.empty()) continue;
+    auto saveFxList = [&](std::vector<FxSlot>& slots) -> Result {
+        for (auto& slot : slots) {
+            if (slot.state_file.empty()) {
+                slot.state_file = "assets/states/" + slot.id + ".vststate";
+            }
             auto it = fx_instances_.find(slot.id);
             if (it == fx_instances_.end() || !it->second || !it->second->isVst3()) continue;
             auto* vst = dynamic_cast<Vst3Instrument*>(it->second.get());
@@ -357,7 +362,7 @@ Result MixerEngine::saveAllVst3States() {
         return Result::success();
     };
     if (Result r = saveFxList(project_.master_bus.fx_slots); !r) return r;
-    for (const auto& trk : project_.tracks) {
+    for (auto& trk : project_.tracks) {
         if (Result r = saveFxList(trk.fx_slots); !r) return r;
     }
     return Result::success();

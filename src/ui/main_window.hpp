@@ -100,6 +100,7 @@ private:
     void setLoadProgress(int percent, const QString& text);
     void clearLoadProgress();
 
+    void ensureVst3StateFiles();
     void duplicateTrack(const std::string& track_id);
     void showLaneContextMenu(int lane_idx, int clip_idx,
                              const QPoint& global_pos, int64_t timeline_sample);
