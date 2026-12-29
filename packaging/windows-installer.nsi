@@ -33,7 +33,7 @@ Section "ETHDAW_R1" SecMain
     CreateShortcut "$SMPROGRAMS\ETHDAW_R1\Uninstall ETHDAW_R1.lnk" "$INSTDIR\uninstall.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ETHDAW_R1" "DisplayName" "ETHDAW_R1"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ETHDAW_R1" "UninstallString" '"$INSTDIR\uninstall.exe"'
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ETHDAW_R1" "DisplayVersion" "0.8.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ETHDAW_R1" "DisplayVersion" "0.8.1"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ETHDAW_R1" "Publisher" "ETHDAW_R1 Contributors"
 SectionEnd
 
