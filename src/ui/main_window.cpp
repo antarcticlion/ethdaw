@@ -21,6 +21,8 @@
 #include <QProgressDialog>
 #include <QElapsedTimer>
 #include <QScrollBar>
+#include <QSettings>
+#include <QStringList>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QPointer>
@@ -120,8 +122,66 @@ void MainWindow::closeAllEditors() {
     vst3_editors_.clear();
 }
 
+void MainWindow::addToRecentFiles(const QString& path) {
+    const QString abs_path = QFileInfo(path).absoluteFilePath();
+    if (abs_path.isEmpty() || !QFileInfo::exists(abs_path)) return;
+    QSettings settings(QStringLiteral("antarcticlion"), QStringLiteral("ethdaw"));
+    QStringList list = settings.value(QStringLiteral("recentFiles")).toStringList();
+    for (auto it = list.begin(); it != list.end();) {
+        if ((*it).compare(abs_path, Qt::CaseInsensitive) == 0) it = list.erase(it);
+        else ++it;
+    }
+    list.prepend(abs_path);
+    while (list.size() > 3) list.removeLast();
+    settings.setValue(QStringLiteral("recentFiles"), list);
+    settings.sync();
+}
+
+void MainWindow::rebuildRecentFileMenu() {
+    if (!file_menu_) return;
+    for (QAction* act : recent_menu_actions_) {
+        file_menu_->removeAction(act);
+        delete act;
+    }
+    recent_menu_actions_.clear();
+
+    QSettings settings(QStringLiteral("antarcticlion"), QStringLiteral("ethdaw"));
+    const QStringList stored = settings.value(QStringLiteral("recentFiles")).toStringList();
+    QStringList existing;
+    for (const QString& p : stored) {
+        if (QFileInfo::exists(p)) existing << p;
+    }
+    if (existing.size() != stored.size()) {
+        settings.setValue(QStringLiteral("recentFiles"), existing);
+        settings.sync();
+    }
+    if (existing.isEmpty()) return;
+
+    recent_menu_actions_ << file_menu_->addSeparator();
+    for (int i = 0; i < existing.size(); ++i) {
+        const QFileInfo fi(existing[i]);
+        QAction* act = file_menu_->addAction(
+            QString("&%1 %2").arg(i + 1).arg(fi.fileName()));
+        act->setToolTip(fi.absoluteFilePath());
+        act->setData(fi.absoluteFilePath());
+        const QString p = fi.absoluteFilePath();
+        connect(act, &QAction::triggered, this, [this, p]() { openRecentFile(p); });
+        recent_menu_actions_ << act;
+    }
+}
+
+void MainWindow::openRecentFile(const QString& path) {
+    const QString suf = QFileInfo(path).suffix().toLower();
+    if (suf == QStringLiteral("mid") || suf == QStringLiteral("midi")) {
+        importSmfIntoProject(path, /*append=*/false);
+    } else {
+        openProjectFile(path);
+    }
+}
+
 void MainWindow::setupMenus() {
     auto* file_menu = menuBar()->addMenu("&File");
+    file_menu_ = file_menu;
     file_menu->addAction("&New Project", this, &MainWindow::onNewProject, QKeySequence::New);
     file_menu->addAction("&Open .ethdaw...", this, &MainWindow::onOpenProject, QKeySequence::Open);
     file_menu->addAction("Open &SMF as Project...", this, &MainWindow::onOpenSmfAsProject);
@@ -133,6 +193,8 @@ void MainWindow::setupMenus() {
     file_menu->addAction("&Export WAV / FLAC...", this, &MainWindow::onExportAudio, QKeySequence("Ctrl+E"));
     file_menu->addSeparator();
     file_menu->addAction("&Quit", this, &QWidget::close, QKeySequence::Quit);
+    connect(file_menu, &QMenu::aboutToShow, this, &MainWindow::rebuildRecentFileMenu);
+    rebuildRecentFileMenu();
 
     auto* trk_menu = menuBar()->addMenu("&Track");
     trk_menu->addAction("Add &MIDI Track (1CH + Instrument)...", this, &MainWindow::onAddMidiTrack);
@@ -486,6 +548,7 @@ bool MainWindow::openProjectFile(const QString& ethdaw_path) {
         }
         if (!found.empty()) registerVst3Plugins(found);
     });
+    addToRecentFiles(ethdaw_path);
     statusBar()->showMessage("Loaded: " + ethdaw_path, 4000);
     return true;
 }
@@ -624,6 +687,7 @@ bool MainWindow::importSmfIntoProject(const QString& smf_path, bool append) {
     }
 
     reloadEngineAndUi();
+    addToRecentFiles(smf_path);
     statusBar()->showMessage(
         QString("Imported %1 SMF track(s) from %2").arg(added).arg(QFileInfo(smf_path).fileName()),
         5000);
@@ -660,6 +724,7 @@ void MainWindow::onSaveProject() {
     if (!r) {
         QMessageBox::critical(this, "Save Failed", QString::fromStdString(r.error));
     } else {
+        addToRecentFiles(QString::fromStdString(current_project_path_));
         statusBar()->showMessage("Saved: " + QString::fromStdString(current_project_path_), 3000);
     }
 }

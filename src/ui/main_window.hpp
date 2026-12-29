@@ -16,8 +16,10 @@
 #include "ui/wave_session.hpp"
 #include "vst3/vst3_scanner.hpp"
 
+#include <QAction>
 #include <QMainWindow>
 #include <QComboBox>
+#include <QList>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
@@ -27,6 +29,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+class QMenu;
 
 namespace ethdaw {
 
@@ -89,8 +93,15 @@ private slots:
     void onUiTick();
 
 private:
+    // Recently used files (File menu bottom, persisted via QSettings)
+    void addToRecentFiles(const QString& path);
+    void rebuildRecentFileMenu();
+    void openRecentFile(const QString& path);
+
     Project project_;
     std::string current_project_path_;
+    QMenu* file_menu_ = nullptr;
+    QList<QAction*> recent_menu_actions_;
     MixerEngine engine_;
     AudioOutputDevice audio_out_;
     MidiInputManager midi_in_;
