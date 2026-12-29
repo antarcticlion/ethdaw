@@ -28,6 +28,7 @@ signals:
 
 private slots:
     void onSaveAsset();
+    void onSaveAssetAs();
     void onDirtyChanged(bool dirty);
     void refreshStatus();
 

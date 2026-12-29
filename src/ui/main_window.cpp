@@ -398,6 +398,8 @@ void MainWindow::setupCentralWorkspace() {
     connect(timeline_, &TimelineWidget::seekRequested, this, [this](int64_t sample) {
         engine_.seekSample(sample);
     });
+    connect(timeline_, &TimelineWidget::laneContextMenuRequested, this,
+            &MainWindow::showLaneContextMenu);
 
     splitter->addWidget(left_panel);
     splitter->addWidget(timeline_scroll_);
@@ -551,6 +553,70 @@ bool MainWindow::openProjectFile(const QString& ethdaw_path) {
     addToRecentFiles(ethdaw_path);
     statusBar()->showMessage("Loaded: " + ethdaw_path, 4000);
     return true;
+}
+
+void MainWindow::duplicateTrack(const std::string& track_id) {
+    int idx = -1;
+    for (size_t i = 0; i < project_.tracks.size(); ++i) {
+        if (project_.tracks[i].id == track_id) { idx = static_cast<int>(i); break; }
+    }
+    if (idx < 0) return;
+    Track copy = project_.tracks[static_cast<size_t>(idx)];
+    std::string new_id = track_id + "_copy";
+    for (int s = 2; project_.findTrack(new_id) != nullptr; ++s) {
+        new_id = track_id + "_copy" + std::to_string(s);
+    }
+    copy.id = new_id;
+    copy.name = copy.name + " copy";
+    // MIDI: fork the SMF when an editor session exists so the copy (same CH,
+    // usually re-assigned to another instrument) can be edited independently.
+    if (copy.kind == TrackKind::Midi) {
+        auto sit = midi_sessions_.find(track_id);
+        if (sit != midi_sessions_.end() && sit->second) {
+            const std::string dir = project_.base_dir.empty()
+                ? std::string("assets/midi")
+                : project_.base_dir + "/assets/midi";
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            const std::string new_smf = dir + "/" + new_id + ".mid";
+            auto* sess = new MidiEditSession(new_id, copy.name,
+                                             sit->second->document(), new_smf, this);
+            Result sr = sess->saveToSmf(new_smf);
+            if (sr) {
+                QString rel = QString::fromStdString(new_smf);
+                if (!project_.base_dir.empty()) {
+                    QDir base(QString::fromStdString(project_.base_dir));
+                    rel = base.relativeFilePath(QFileInfo(rel).absoluteFilePath());
+                }
+                copy.midi_file = rel.toStdString();
+                midi_sessions_[new_id] = sess;
+                connect(sess, &MidiEditSession::documentChanged, this,
+                        [this, new_id, sess]() {
+                    engine_.updateMidiDocument(new_id, sess->document());
+                    timeline_->rebuildCache();
+                });
+            } else {
+                delete sess;
+            }
+        }
+    }
+    project_.tracks.insert(project_.tracks.begin() + idx + 1, std::move(copy));
+    reloadEngineAndUi();
+    statusBar()->showMessage(
+        QStringLiteral("トラックを複製: ") +
+            QString::fromStdString(project_.tracks[static_cast<size_t>(idx + 1)].name), 3000);
+}
+
+void MainWindow::showLaneContextMenu(int lane_idx, int clip_idx,
+                                     const QPoint& global_pos, int64_t timeline_sample) {
+    (void)clip_idx;
+    (void)timeline_sample;
+    if (lane_idx < 0 || lane_idx >= static_cast<int>(project_.tracks.size())) return;
+    const std::string tid = project_.tracks[static_cast<size_t>(lane_idx)].id;
+    QMenu menu(this);
+    QAction* dup = menu.addAction(QStringLiteral("トラックを複製"));
+    QAction* chosen = menu.exec(global_pos);
+    if (chosen == dup) duplicateTrack(tid);
 }
 
 void MainWindow::onOpenProject() {
@@ -1234,7 +1300,16 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
     wave_editors_[sid] = win;
     connect(win, &WaveEditorWindow::audioSaved, this, [this](const QString& tid, const QString& path) {
         if (Track* t = project_.findTrack(tid.toStdString())) {
-            if (t->audio_file.empty()) t->audio_file = path.toStdString();
+            QString rel = path;
+            if (!project_.base_dir.empty()) {
+                QDir base(QString::fromStdString(project_.base_dir));
+                const QString bp = base.absolutePath();
+                if (path.startsWith(bp + "/") || path.startsWith(bp + "\\")) {
+                    rel = base.relativeFilePath(path);
+                }
+            }
+            t->audio_file = rel.toStdString();
+            reloadEngineAndUi();
         }
         statusBar()->showMessage("Audio asset saved: " + path, 3500);
     });
@@ -1840,6 +1915,8 @@ void MainWindow::rebuildTrackListUi() {
         connect(row, &TrackRowWidget::openInstrumentByIdRequested, this, [this](const QString& iid) {
             openInstrumentEditorByInstId(iid);
         });
+        connect(row, &TrackRowWidget::duplicateTrackRequested, this,
+                [this](const QString& id) { duplicateTrack(id.toStdString()); });
         connect(row, &TrackRowWidget::removeTrackRequested, this, [this](const QString& id) {
             std::string sid = id.toStdString();
             project_.tracks.erase(std::remove_if(project_.tracks.begin(), project_.tracks.end(),

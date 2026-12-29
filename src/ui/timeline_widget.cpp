@@ -60,6 +60,7 @@ void TimelineWidget::rebuildCache() {
 
     for (const auto& trk : proj.tracks) {
         TrackLaneCache lane;
+        lane.track_id = trk.id;
         lane.kind = trk.kind;
         lane.color = (trk.kind == TrackKind::Midi) ? QColor(74, 144, 226) : QColor(46, 204, 113);
         if (!trk.color_hex.empty()) {
@@ -299,6 +300,16 @@ void TimelineWidget::seekAtX(int x) {
 }
 
 void TimelineWidget::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::RightButton) {
+        const int lane_idx = (event->pos().y() - kRulerHeight) / TrackRowWidget::kRowHeight;
+        int64_t sample = 0;
+        if (engine_ && engine_->sampleRate() > 0) {
+            double sec = std::max(0.0, static_cast<double>(event->pos().x()) / pixels_per_sec_);
+            sample = static_cast<int64_t>(std::llround(sec * static_cast<double>(engine_->sampleRate())));
+        }
+        emit laneContextMenuRequested(lane_idx, -1, event->globalPos(), sample);
+        return;
+    }
     if (event->button() == Qt::LeftButton) {
         seekAtX(event->pos().x());
     }

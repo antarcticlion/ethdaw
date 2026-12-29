@@ -93,6 +93,10 @@ private slots:
     void onUiTick();
 
 private:
+    void duplicateTrack(const std::string& track_id);
+    void showLaneContextMenu(int lane_idx, int clip_idx,
+                             const QPoint& global_pos, int64_t timeline_sample);
+
     // Recently used files (File menu bottom, persisted via QSettings)
     void addToRecentFiles(const QString& path);
     void rebuildRecentFileMenu();

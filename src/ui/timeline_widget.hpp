@@ -29,6 +29,9 @@ public:
 
 signals:
     void seekRequested(int64_t sample);
+    // lane_idx/clip_idx may be -1 when the click hits no track/clip
+    void laneContextMenuRequested(int lane_idx, int clip_idx,
+                                  const QPoint& global_pos, int64_t timeline_sample);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -42,6 +45,7 @@ private:
         uint8_t pitch = 60;
     };
     struct TrackLaneCache {
+        std::string track_id;
         TrackKind kind = TrackKind::Midi;
         QColor color;
         double start_sec = 0.0;

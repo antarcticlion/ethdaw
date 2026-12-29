@@ -45,10 +45,14 @@ signals:
     void openInstrumentRequested(const QString& track_id);
     void openInstrumentByIdRequested(const QString& inst_id);
     void removeTrackRequested(const QString& track_id);
+    void duplicateTrackRequested(const QString& track_id);
     void extraInstrumentsChanged(const QString& track_id, const QStringList& inst_ids);
     void openFxChainRequested(const QString& track_id);
     void freezeTrackRequested(const QString& track_id);
     void trackReorderRequested(const QString& track_id, int delta_rows);
+
+protected:
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

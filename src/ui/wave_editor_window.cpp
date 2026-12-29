@@ -2,6 +2,7 @@
 #include "core/app_info.hpp"
 
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
@@ -80,6 +81,16 @@ WaveEditorWindow::WaveEditorWindow(WaveEditSession* session, QWidget* parent)
     );
     tb->addWidget(save_btn);
 
+    auto* save_as_btn = new QPushButton("Save As...", this);
+    save_as_btn->setToolTip("編集後の波形を別名で保存（元のファイルはそのまま残ります）");
+    save_as_btn->setStyleSheet(
+        "QPushButton { background: #343A44; color: #E8ECF2; border: 1px solid #4A515E; "
+        "border-radius: 3px; padding: 3px 9px; }"
+        "QPushButton:hover { background: #454D5A; }"
+    );
+    tb->addWidget(save_as_btn);
+    connect(save_as_btn, &QPushButton::clicked, this, &WaveEditorWindow::onSaveAssetAs);
+
     wave_widget_ = new WaveEditorWidget(session_, this);
     setCentralWidget(wave_widget_);
 
@@ -140,6 +151,25 @@ WaveEditorWindow::WaveEditorWindow(WaveEditSession* session, QWidget* parent)
 
 void WaveEditorWindow::setPlayheadFrame(int64_t local_frame) {
     if (wave_widget_) wave_widget_->setPlayheadFrame(local_frame);
+}
+
+void WaveEditorWindow::onSaveAssetAs() {
+    if (!session_) return;
+    const QFileInfo fi(QString::fromStdString(session_->filePath()));
+    const QString suffix = fi.suffix().isEmpty() ? QStringLiteral("wav") : fi.suffix();
+    const QString def = fi.absolutePath() + "/" + fi.completeBaseName() +
+                        QStringLiteral("_edit.") + suffix;
+    const QString p = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Save Audio As (元のファイルは残ります)"), def,
+        "Audio (*.wav *.flac)");
+    if (p.isEmpty()) return;
+    Result r = session_->saveToFile(p.toStdString());
+    if (!r) {
+        QMessageBox::critical(this, "Save Audio As Failed", QString::fromStdString(r.error));
+    } else {
+        statusBar()->showMessage("Saved copy: " + p, 3500);
+        emit audioSaved(QString::fromStdString(session_->trackId()), p);
+    }
 }
 
 void WaveEditorWindow::onSaveAsset() {

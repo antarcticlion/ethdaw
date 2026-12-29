@@ -6,6 +6,8 @@
 #include <QMouseEvent>
 #include <QSignalBlocker>
 #include <QFileInfo>
+#include <QMenu>
+#include <QContextMenuEvent>
 #include <QFrame>
 #include <cmath>
 
@@ -436,6 +438,16 @@ bool TrackRowWidget::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void TrackRowWidget::contextMenuEvent(QContextMenuEvent* event) {
+    QMenu menu(this);
+    QAction* dup = menu.addAction(QStringLiteral("トラックを複製"));
+    QAction* chosen = menu.exec(event->globalPos());
+    if (chosen == dup) {
+        emit duplicateTrackRequested(QString::fromStdString(track_id_));
+    }
+    event->accept();
 }
 
 } // namespace ethdaw
