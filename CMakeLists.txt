@@ -105,6 +105,8 @@ if(ETHDAW_BUILD_GUI)
         src/ui/wave_editor_widget.hpp
         src/ui/wave_editor_window.cpp
         src/ui/wave_editor_window.hpp
+        src/ui/spectrogram_util.cpp
+        src/ui/spectrogram_util.hpp
         src/ui/vst3_param_dialog.cpp
         src/ui/vst3_param_dialog.hpp
         src/ui/vst3_editor_window.cpp

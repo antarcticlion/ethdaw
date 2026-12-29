@@ -1,4 +1,5 @@
 #include "ui/timeline_widget.hpp"
+#include "ui/spectrogram_util.hpp"
 
 #include <QMouseEvent>
 #include <QPainter>
@@ -31,6 +32,12 @@ void TimelineWidget::setPlayheadSample(int64_t sample) {
     if (old_x >= 0) update(QRect(old_x - 2, 0, 5, height()));
     if (new_x >= 0 && new_x != old_x) update(QRect(new_x - 2, 0, 5, height()));
     if (old_x < 0 && new_x < 0) update();
+}
+
+void TimelineWidget::setSpectrogramMode(bool on) {
+    if (spectrogram_mode_ == on) return;
+    spectrogram_mode_ = on;
+    rebuildCache();
 }
 
 void TimelineWidget::setVerticalScrollOffset(int px) {
@@ -127,6 +134,20 @@ void TimelineWidget::rebuildCache() {
                         }
                         cc.wave_peaks[b] = pk;
                     }
+                    if (spectrogram_mode_) {
+                        std::vector<float> mono(static_cast<size_t>(clip_len), 0.0f);
+                        const float inv_ch = 1.0f / static_cast<float>(buf.numChannels());
+                        for (uint32_t c = 0; c < buf.numChannels(); ++c) {
+                            const float* ch = buf.channels[c].data();
+                            for (int64_t i = t0; i < t1; ++i) {
+                                mono[static_cast<size_t>(i - t0)] += ch[i] * inv_ch;
+                            }
+                        }
+                        auto sd = computeSpectrogramFromMono(mono, buf.sample_rate);
+                        const int iw = std::clamp(static_cast<int>(cc.duration_sec * 24.0),
+                                                  64, 1600);
+                        cc.spec_image = renderSpectrogramImage(sd, 0.0, cc.duration_sec, iw, 72);
+                    }
                 }
                 lane.clips.push_back(std::move(cc));
             }
@@ -202,6 +223,12 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
                 QColor fill = lane.color;
                 fill.setAlpha(55);
                 p.fillRect(clip_rect, fill);
+                if (spectrogram_mode_ && !cc.spec_image.isNull()) {
+                    p.drawImage(clip_rect, cc.spec_image);
+                    p.setPen(lane.color);
+                    p.drawRect(clip_rect);
+                    continue;
+                }
                 p.setPen(lane.color);
                 p.drawRect(clip_rect);
 

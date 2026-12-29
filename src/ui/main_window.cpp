@@ -222,6 +222,11 @@ void MainWindow::setupMenus() {
     }, QKeySequence("Ctrl+K"));
     toggle_kbd_act_->setCheckable(true);
     toggle_kbd_act_->setChecked(true);
+    auto* spectro_act = view_menu->addAction(
+        QStringLiteral("Spectrogram表示（トラックビュー）"), this, [this](bool checked) {
+            timeline_->setSpectrogramMode(checked);
+        });
+    spectro_act->setCheckable(true);
 }
 
 void MainWindow::setupTransportBar() {

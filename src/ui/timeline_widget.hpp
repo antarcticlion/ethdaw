@@ -3,6 +3,7 @@
 #include "engine/mixer_engine.hpp"
 #include "ui/track_row_widget.hpp"
 
+#include <QImage>
 #include <QWidget>
 #include <cstdint>
 #include <vector>
@@ -24,6 +25,8 @@ public:
     // Vertical scroll offset of the enclosing QScrollArea; the ruler is
     // painted pinned to the viewport top instead of scrolling away.
     void setVerticalScrollOffset(int px);
+    void setSpectrogramMode(bool on);
+    bool spectrogramMode() const { return spectrogram_mode_; }
     void setPixelsPerSecond(double pps);
     double pixelsPerSecond() const { return pixels_per_sec_; }
 
@@ -50,6 +53,7 @@ private:
             double duration_sec = 0.0;
             // Downsampled mono peak envelope (0..1) at 200 bins/sec
             std::vector<float> wave_peaks;
+            QImage spec_image; // spectrogram-mode rendering (when enabled)
         };
         std::string track_id;
         TrackKind kind = TrackKind::Midi;
@@ -67,6 +71,7 @@ private:
     int64_t playhead_sample_ = 0;
     double pixels_per_sec_ = 120.0;
     int v_scroll_offset_ = 0;
+    bool spectrogram_mode_ = false;
     std::vector<TrackLaneCache> lanes_;
 
     void seekAtX(int x);

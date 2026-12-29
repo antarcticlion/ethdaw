@@ -71,6 +71,11 @@ WaveEditorWindow::WaveEditorWindow(WaveEditSession* session, QWidget* parent)
     tb->addWidget(zout_btn);
     tb->addWidget(zin_btn);
     tb->addWidget(zfit_btn);
+
+    auto* spectro_btn = new QPushButton("Spectrogram", this);
+    spectro_btn->setCheckable(true);
+    spectro_btn->setToolTip("スペクトログラム表示（波形表示に戻すには再クリック）");
+    tb->addWidget(spectro_btn);
     tb->addSeparator();
 
     auto* save_btn = new QPushButton("Save WAV/FLAC", this);
@@ -139,6 +144,9 @@ WaveEditorWindow::WaveEditorWindow(WaveEditSession* session, QWidget* parent)
     connect(zout_btn, &QPushButton::clicked, wave_widget_, &WaveEditorWidget::zoomOut);
     connect(zin_btn,  &QPushButton::clicked, wave_widget_, &WaveEditorWidget::zoomIn);
     connect(zfit_btn, &QPushButton::clicked, wave_widget_, &WaveEditorWidget::zoomFit);
+    connect(spectro_btn, &QPushButton::toggled, this, [this](bool on) {
+        wave_widget_->setSpectrogramMode(on);
+    });
     connect(save_btn, &QPushButton::clicked, this, &WaveEditorWindow::onSaveAsset);
 
     connect(session_, &WaveEditSession::bufferChanged, this, &WaveEditorWindow::refreshStatus);

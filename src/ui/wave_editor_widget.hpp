@@ -2,6 +2,7 @@
 
 #include "ui/wave_session.hpp"
 
+#include <QImage>
 #include <QPainter>
 #include <QPixmap>
 #include <QWidget>
@@ -35,6 +36,8 @@ public:
     size_t selectionEnd() const { return sel_end_; }
 
     void setPlayheadFrame(int64_t local_frame);
+    void setSpectrogramMode(bool on);
+    bool spectrogramMode() const { return spectro_mode_; }
     void setLoading(bool loading);
 
 signals:
@@ -68,6 +71,9 @@ private:
     int64_t playhead_frame_ = 0;
     bool loading_ = false;
     bool loading_painted_ = false;
+    bool spectro_mode_ = false;
+    bool spectro_dirty_ = true;
+    QImage spectro_image_;
 
     size_t sel_start_ = 0;
     size_t sel_end_ = 0;

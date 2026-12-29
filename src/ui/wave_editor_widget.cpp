@@ -1,4 +1,5 @@
 #include "ui/wave_editor_widget.hpp"
+#include "ui/spectrogram_util.hpp"
 
 #include <QMouseEvent>
 #include <QPainter>
@@ -24,6 +25,7 @@ WaveEditorWidget::WaveEditorWidget(WaveEditSession* session, QWidget* parent)
             if (sel_end_ <= sel_start_) { sel_start_ = 0; sel_end_ = 0; }
             rebuildPeakPyramid();
             wave_cache_valid_ = false;
+            spectro_dirty_ = true;
             clampScroll();
             emit selectionChanged(sel_start_, sel_end_);
             update();
@@ -178,6 +180,13 @@ WaveEditorWidget::PeakPair WaveEditorWidget::queryPeak(size_t ch, size_t f0, siz
     return {mn, mx};
 }
 
+void WaveEditorWidget::setSpectrogramMode(bool on) {
+    if (spectro_mode_ == on) return;
+    spectro_mode_ = on;
+    spectro_dirty_ = true;
+    update();
+}
+
 void WaveEditorWidget::paintEvent(QPaintEvent* event) {
     QPainter p(this);
     if (!session_ || session_->buffer().empty()) {
@@ -187,6 +196,44 @@ void WaveEditorWidget::paintEvent(QPaintEvent* event) {
         if (loading_ && !loading_painted_) {
             loading_painted_ = true;
             QTimer::singleShot(0, this, [this]() { emit firstPaintDone(); });
+        }
+        return;
+    }
+
+    if (spectro_mode_) {
+        const AudioBuffer& sbuf = session_->buffer();
+        const size_t snf = sbuf.numFrames();
+        const int wave_x0 = kChannelLabelWidth;
+        const int wave_w = std::max(1, width() - wave_x0);
+        const int wave_h = std::max(1, height() - kRulerHeight);
+        if (spectro_dirty_ || spectro_image_.size() != QSize(wave_w, wave_h)) {
+            auto sd = computeSpectrogram(sbuf);
+            spectro_image_ = renderSpectrogramImage(sd, 0.0, sd.durationSeconds(),
+                                                    wave_w, wave_h);
+            spectro_dirty_ = false;
+        }
+        p.fillRect(rect(), QColor(10, 10, 16));
+        p.drawImage(QRect(wave_x0, kRulerHeight, wave_w, wave_h), spectro_image_);
+        auto frameX = [&](double f) {
+            return wave_x0 + static_cast<int>(f / static_cast<double>(std::max<size_t>(1, snf)) *
+                                             static_cast<double>(wave_w));
+        };
+        if (hasSelection()) {
+            const int sx0 = std::max(wave_x0, frameX(static_cast<double>(sel_start_)));
+            const int sx1 = std::min(width(), frameX(static_cast<double>(sel_end_)));
+            if (sx1 > sx0) {
+                p.fillRect(sx0, kRulerHeight, sx1 - sx0, wave_h, QColor(74, 144, 226, 65));
+                p.setPen(QColor(110, 180, 255));
+                p.drawLine(sx0, kRulerHeight, sx0, height());
+                p.drawLine(sx1, kRulerHeight, sx1, height());
+            }
+        }
+        if (playhead_frame_ >= 0 && playhead_frame_ <= static_cast<int64_t>(snf)) {
+            const int px = frameX(static_cast<double>(playhead_frame_));
+            if (px >= wave_x0 && px <= width()) {
+                p.setPen(QPen(QColor(235, 77, 75), 2));
+                p.drawLine(px, 0, px, height());
+            }
         }
         return;
     }
