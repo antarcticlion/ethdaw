@@ -67,6 +67,7 @@ private slots:
     void onSaveProjectAs();
     void onCreateDemoDialog();
     void onExportAudio();
+    void onExportSpectrogramVideo();
 
     void onAddMidiTrack();
     void onFreezeMidiTracks();

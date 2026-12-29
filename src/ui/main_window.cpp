@@ -18,7 +18,19 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QPainter>
+#include <QProcess>
 #include <QProgressDialog>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include "ui/spectrogram_util.hpp"
 #include <QElapsedTimer>
 #include <QScrollBar>
 #include <QSettings>
@@ -191,6 +203,7 @@ void MainWindow::setupMenus() {
     file_menu->addSeparator();
     file_menu->addAction("Create 5.1 &Demo Project...", this, &MainWindow::onCreateDemoDialog);
     file_menu->addAction("&Export WAV / FLAC...", this, &MainWindow::onExportAudio, QKeySequence("Ctrl+E"));
+    file_menu->addAction("Export Spectrogram &Video (MKV)...", this, &MainWindow::onExportSpectrogramVideo);
     file_menu->addSeparator();
     file_menu->addAction("&Quit", this, &QWidget::close, QKeySequence::Quit);
     connect(file_menu, &QMenu::aboutToShow, this, &MainWindow::rebuildRecentFileMenu);
@@ -1049,6 +1062,234 @@ void MainWindow::onExportAudio() {
     ExportDialog dlg(&engine_, this);
     dlg.exec();
     if (ui_was_running) ui_timer_->start();
+}
+
+void MainWindow::onExportSpectrogramVideo() {
+    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty()) {
+        QMessageBox::critical(
+            this, QStringLiteral("ffmpeg が見つかりません"),
+            QStringLiteral("スペクトログラム動画の書き出しには ffmpeg が必要です。\n"
+                           "ffmpeg をインストールし、PATH の通った場所に置いてください。"));
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("スペクトログラム動画書き出し (MKV / FFV1 + FLAC)"));
+    auto* form = new QFormLayout(&dlg);
+    QString def_out;
+    if (!project_.base_dir.empty()) {
+        def_out = QString::fromStdString(project_.base_dir) + "/" +
+                  QString::fromStdString(project_.name.empty() ? "ethdaw_video" : project_.name) +
+                  ".mkv";
+    } else {
+        def_out = QDir::homePath() + "/ethdaw_video.mkv";
+    }
+    auto* path_edit = new QLineEdit(def_out, &dlg);
+    auto* path_row = new QWidget(&dlg);
+    auto* path_lay = new QHBoxLayout(path_row);
+    path_lay->setContentsMargins(0, 0, 0, 0);
+    path_lay->addWidget(path_edit, 1);
+    auto* browse_btn = new QPushButton(QStringLiteral("参照..."), path_row);
+    path_lay->addWidget(browse_btn);
+    form->addRow(QStringLiteral("出力先"), path_row);
+    connect(browse_btn, &QPushButton::clicked, this, [this, path_edit]() {
+        const QString p = QFileDialog::getSaveFileName(
+            this, QStringLiteral("動画を書き出す"), path_edit->text(),
+            QStringLiteral("Matroska Video (*.mkv)"));
+        if (!p.isEmpty()) path_edit->setText(p);
+    });
+    auto* res_combo = new QComboBox(&dlg);
+    res_combo->addItem(QStringLiteral("1280x720"), QSize(1280, 720));
+    res_combo->addItem(QStringLiteral("1920x1080"), QSize(1920, 1080));
+    form->addRow(QStringLiteral("解像度"), res_combo);
+    auto* win_spin = new QSpinBox(&dlg);
+    win_spin->setRange(3, 60);
+    win_spin->setValue(10);
+    win_spin->setSuffix(QStringLiteral(" 秒"));
+    form->addRow(QStringLiteral("表示時間幅"), win_spin);
+    auto* fps_spin = new QSpinBox(&dlg);
+    fps_spin->setRange(15, 60);
+    fps_spin->setValue(30);
+    form->addRow(QStringLiteral("フレームレート (fps)"), fps_spin);
+    auto* audio_chk = new QCheckBox(QStringLiteral("音声を含める (FLAC)"), &dlg);
+    audio_chk->setChecked(true);
+    form->addRow(QString(), audio_chk);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    QString out_path = path_edit->text().trimmed();
+    if (out_path.isEmpty()) return;
+    if (!out_path.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive)) out_path += ".mkv";
+    const QSize vsize = res_combo->currentData().toSize();
+    const double win_sec = static_cast<double>(win_spin->value());
+    const int fps = fps_spin->value();
+    const bool with_audio = audio_chk->isChecked();
+
+    engine_.pause();
+    const bool ui_was_running = ui_timer_ && ui_timer_->isActive();
+    if (ui_timer_) ui_timer_->stop();
+    auto restore_timer = [&]() {
+        if (ui_was_running && ui_timer_) ui_timer_->start();
+    };
+
+    QProgressDialog prog(QStringLiteral("準備中..."), QStringLiteral("キャンセル"), 0, 1000, this);
+    prog.setWindowTitle(QStringLiteral("スペクトログラム動画書き出し"));
+    prog.setModal(true);
+    prog.show();
+
+    // 1) Offline mixdown (same bounce as WAV export)
+    prog.setLabelText(QStringLiteral("ミックスダウンをレンダリング中..."));
+    AudioBuffer mix;
+    ExportOptions opt;
+    Result rr = engine_.renderOffline(mix, opt, [&prog](double p) {
+        prog.setValue(static_cast<int>(p * 300.0));
+        QCoreApplication::processEvents();
+    });
+    if (!rr) {
+        restore_timer();
+        QMessageBox::critical(this, QStringLiteral("レンダリング失敗"),
+                              QString::fromStdString(rr.error));
+        return;
+    }
+    if (mix.empty() || mix.sample_rate <= 0) {
+        restore_timer();
+        QMessageBox::warning(this, QStringLiteral("スペクトログラム動画"),
+                             QStringLiteral("書き出す音声がありません。"));
+        return;
+    }
+    const double duration = static_cast<double>(mix.numFrames()) /
+                            static_cast<double>(mix.sample_rate);
+
+    QTemporaryDir tmpdir;
+    if (!tmpdir.isValid()) {
+        restore_timer();
+        QMessageBox::critical(this, QStringLiteral("動画書き出し"),
+                              QStringLiteral("一時フォルダを作成できませんでした。"));
+        return;
+    }
+    QString wav_path;
+    if (with_audio) {
+        wav_path = tmpdir.path() + "/audio.wav";
+        Result wr = AudioIO::writeFile(wav_path.toStdString(), mix, AudioFileFormat::WavPcm24);
+        if (!wr) {
+            restore_timer();
+            QMessageBox::critical(this, QStringLiteral("一時WAVの作成に失敗"),
+                                  QString::fromStdString(wr.error));
+            return;
+        }
+    }
+
+    // 2) Spectrogram strip for the full timeline (width capped at 16000 px)
+    prog.setLabelText(QStringLiteral("スペクトログラムを計算中..."));
+    prog.setValue(320);
+    int hop = 512;
+    const int est_frames = static_cast<int>(mix.numFrames()) / hop + 1;
+    if (est_frames > 16000) hop *= (est_frames + 15999) / 16000;
+    const SpectrogramData sd = computeSpectrogram(mix, 2048, hop);
+    if (sd.frames <= 0) {
+        restore_timer();
+        QMessageBox::warning(this, QStringLiteral("スペクトログラム動画"),
+                             QStringLiteral("スペクトログラムを計算できませんでした。"));
+        return;
+    }
+    const QImage strip = renderSpectrogramImage(sd, 0.0, duration, sd.frames, vsize.height());
+
+    // 3) Encode frames through ffmpeg stdin (FFV1 video + FLAC audio in MKV)
+    prog.setLabelText(QStringLiteral("動画をエンコード中 (FFV1)..."));
+    QProcess proc;
+    proc.setProgram(ffmpeg);
+    QStringList args = {QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("rawvideo"),
+                        QStringLiteral("-pixel_format"), QStringLiteral("rgb24"),
+                        QStringLiteral("-video_size"),
+                        QStringLiteral("%1x%2").arg(vsize.width()).arg(vsize.height()),
+                        QStringLiteral("-framerate"), QString::number(fps),
+                        QStringLiteral("-i"), QStringLiteral("pipe:0")};
+    if (with_audio) args += {QStringLiteral("-i"), wav_path};
+    args += {QStringLiteral("-map"), QStringLiteral("0:v")};
+    if (with_audio) args += {QStringLiteral("-map"), QStringLiteral("1:a")};
+    args += {QStringLiteral("-c:v"), QStringLiteral("ffv1"), QStringLiteral("-level"),
+             QStringLiteral("3"), QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p")};
+    if (with_audio) args += {QStringLiteral("-c:a"), QStringLiteral("flac")};
+    args += {out_path};
+    proc.setArguments(args);
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    proc.start();
+    if (!proc.waitForStarted(5000)) {
+        restore_timer();
+        QMessageBox::critical(this, QStringLiteral("ffmpeg の起動に失敗"),
+                              QString::fromStdString(proc.errorString().toStdString()));
+        return;
+    }
+
+    const int total = std::max(1, static_cast<int>(std::ceil(duration * fps)));
+    auto fmtTime = [](double s) {
+        const int m = static_cast<int>(s) / 60;
+        const int sec = static_cast<int>(s) % 60;
+        return QStringLiteral("%1:%2").arg(m).arg(sec, 2, 10, QChar('0'));
+    };
+    bool cancelled = false;
+    bool failed = false;
+    for (int f = 0; f < total; ++f) {
+        if (prog.wasCanceled()) { cancelled = true; break; }
+        const double t = static_cast<double>(f) / static_cast<double>(fps);
+        const double w0 = std::max(0.0, t - win_sec);
+        QImage frame(vsize.width(), vsize.height(), QImage::Format_RGB888);
+        frame.fill(QColor(0, 0, 4));
+        {
+            QPainter p(&frame);
+            const double sx0 = w0 / duration * strip.width();
+            const double sx1 = t / duration * strip.width();
+            const int dst_w = std::clamp(
+                static_cast<int>((sx1 - sx0) / strip.width() * vsize.width()),
+                1, vsize.width());
+            QRect src(static_cast<int>(sx0), 0,
+                      std::max(1, static_cast<int>(sx1 - sx0)), strip.height());
+            src &= strip.rect();
+            p.drawImage(QRect(0, 0, dst_w, vsize.height()), strip, src);
+            const int phx = std::min(vsize.width() - 2, std::max(0, dst_w - 2));
+            p.setPen(QPen(QColor(235, 77, 75), 2));
+            p.drawLine(phx, 0, phx, vsize.height());
+            p.fillRect(8, 8, 360, 26, QColor(0, 0, 0, 160));
+            p.setPen(QColor(230, 230, 230));
+            p.setFont(QFont(QStringLiteral("Sans"), 11));
+            p.drawText(QRect(14, 8, 350, 26), Qt::AlignVCenter | Qt::AlignLeft,
+                       fmtTime(t) + " / " + fmtTime(duration) + "  " +
+                           QString::fromStdString(project_.name));
+        }
+        const qint64 written = proc.write(reinterpret_cast<const char*>(frame.constBits()),
+                                          frame.sizeInBytes());
+        if (written < 0) { failed = true; break; }
+        if ((f & 15) == 0) {
+            proc.waitForBytesWritten(200);
+            prog.setValue(320 + static_cast<int>(680.0 * f / total));
+            QCoreApplication::processEvents();
+        }
+    }
+
+    if (cancelled) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        QFile::remove(out_path);
+        restore_timer();
+        statusBar()->showMessage(QStringLiteral("動画書き出しをキャンセルしました"), 4000);
+        return;
+    }
+    proc.closeWriteChannel();
+    if (failed || !proc.waitForFinished(-1) || proc.exitCode() != 0) {
+        restore_timer();
+        const QString err = QString::fromUtf8(proc.readAllStandardError()).left(2000);
+        QMessageBox::critical(this, QStringLiteral("動画書き出しに失敗"),
+                              QStringLiteral("ffmpeg エラー:\n") + err);
+        return;
+    }
+    prog.setValue(1000);
+    prog.close();
+    restore_timer();
+    statusBar()->showMessage(QStringLiteral("動画を書き出しました: ") + out_path, 6000);
 }
 
 void MainWindow::onAddMidiTrack() {
