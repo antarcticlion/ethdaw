@@ -380,18 +380,17 @@ void testProjectSeparateAssetsAndValidation() {
     t3.id = "trk_audio_1";
     t3.kind = TrackKind::Audio;
     t3.name = "Vocal Mono";
-    t3.audio_file = "assets/audio/vox_mono.wav";
+    { AudioClip c; c.file = "assets/audio/vox_mono.wav"; c.start_sample = 48000; t3.setSingleClip(c); }
     t3.channels = 1;
     t3.channel_layout = ChannelLayout::Mono;
     t3.channel_mask = kMaskMono;
-    t3.start_sample = 48000;
     proj.tracks.push_back(t3);
 
     Track t4;
     t4.id = "trk_audio_2";
     t4.kind = TrackKind::Audio;
     t4.name = "Surround 5.1 Bed";
-    t4.audio_file = "assets/audio/bed_5_1.flac";
+    { AudioClip c; c.file = "assets/audio/bed_5_1.flac"; t4.setSingleClip(c); }
     t4.channels = 6;
     t4.channel_layout = ChannelLayout::Surround51;
     t4.channel_mask = kMask51;
@@ -419,9 +418,9 @@ void testProjectSeparateAssetsAndValidation() {
     CHECK(SmfIO::readFile(loaded.resolveAssetPath(loaded.tracks[0].midi_file), loaded_smf).ok,
           "Resolved SMF asset failed to load");
     AudioBuffer loaded_mono, loaded_51;
-    CHECK(AudioIO::readFile(loaded.resolveAssetPath(loaded.tracks[2].audio_file), loaded_mono).ok,
+    CHECK(AudioIO::readFile(loaded.resolveAssetPath(loaded.tracks[2].clips[0].file), loaded_mono).ok,
           "Resolved WAV asset failed to load");
-    CHECK(AudioIO::readFile(loaded.resolveAssetPath(loaded.tracks[3].audio_file), loaded_51).ok,
+    CHECK(AudioIO::readFile(loaded.resolveAssetPath(loaded.tracks[3].clips[0].file), loaded_51).ok,
           "Resolved FLAC asset failed to load");
     CHECK(loaded_mono.numChannels() == 1 && loaded_51.numChannels() == 6 &&
           loaded_51.layout == ChannelLayout::Surround51, "Loaded asset layouts mismatch");

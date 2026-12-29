@@ -252,16 +252,14 @@ void testMultitrackMixResamplingSoloMuteAndBounce() {
 
     Track tr3;
     tr3.id = "trk_a1"; tr3.kind = TrackKind::Audio; tr3.name = "Resampled 44.1k";
-    tr3.audio_file = "assets/audio/tone_44k1.wav";
+    { AudioClip c; c.file = "assets/audio/tone_44k1.wav"; c.start_sample = 12000; // starts at 0.25s
+      c.fade_in_samples = 480; c.fade_out_samples = 480; tr3.setSingleClip(c); }
     tr3.channels = 2; tr3.channel_layout = ChannelLayout::Stereo; tr3.channel_mask = kMaskStereo;
-    tr3.start_sample = 12000; // starts at 0.25s
-    tr3.fade_in_samples = 480;
-    tr3.fade_out_samples = 480;
     proj.tracks.push_back(tr3);
 
     Track tr4;
     tr4.id = "trk_a2"; tr4.kind = TrackKind::Audio; tr4.name = "5.1 FLAC Bed";
-    tr4.audio_file = "assets/audio/surr_51.flac";
+    { AudioClip c; c.file = "assets/audio/surr_51.flac"; tr4.setSingleClip(c); }
     tr4.channels = 6; tr4.channel_layout = ChannelLayout::Surround51; tr4.channel_mask = kMask51;
     proj.tracks.push_back(tr4);
 

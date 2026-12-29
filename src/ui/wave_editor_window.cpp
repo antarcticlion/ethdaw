@@ -168,7 +168,7 @@ void WaveEditorWindow::onSaveAssetAs() {
         QMessageBox::critical(this, "Save Audio As Failed", QString::fromStdString(r.error));
     } else {
         statusBar()->showMessage("Saved copy: " + p, 3500);
-        emit audioSaved(QString::fromStdString(session_->trackId()), p);
+        emit audioSaved(QString::fromStdString(session_->trackId()), session_->clipIndex(), p);
     }
 }
 
@@ -184,7 +184,7 @@ void WaveEditorWindow::onSaveAsset() {
         QMessageBox::critical(this, "Save Audio Failed", QString::fromStdString(r.error));
     } else {
         statusBar()->showMessage("Saved audio asset: " + QString::fromStdString(target), 3500);
-        emit audioSaved(QString::fromStdString(session_->trackId()), QString::fromStdString(target));
+        emit audioSaved(QString::fromStdString(session_->trackId()), session_->clipIndex(), QString::fromStdString(target));
     }
 }
 

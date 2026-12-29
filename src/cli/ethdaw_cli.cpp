@@ -87,7 +87,9 @@ int cmdInfo(const std::string& path) {
                       << " (" << trk.midi_file << ")";
         } else {
             std::cout << "AUDIO " << channelLayoutToString(trk.channel_layout)
-                      << " (" << trk.channels << "ch, " << trk.audio_file << ")";
+                      << " (" << trk.channels << "ch, "
+                      << (trk.primaryClip() ? trk.primaryClip()->file : std::string("(no clip)"))
+                      << ", " << trk.clips.size() << " clip(s))";
         }
         std::cout << " | vol=" << trk.volume_db << "dB pan=(" << trk.pan_x << "," << trk.pan_y << ")"
                   << (trk.mute ? " [M]" : "") << (trk.solo ? " [S]" : "") << "\n";
@@ -206,14 +208,14 @@ int cmdCreateDemo(const std::string& dir, ChannelLayout master_layout) {
 
     Track t4;
     t4.id = "trk_chime"; t4.kind = TrackKind::Audio; t4.name = "Mono Chime";
-    t4.audio_file = "assets/audio/chime_mono.wav";
+    { AudioClip c; c.file = "assets/audio/chime_mono.wav"; c.start_sample = sr / 2; t4.setSingleClip(c); }
     t4.channels = 1; t4.channel_layout = ChannelLayout::Mono; t4.channel_mask = kMaskMono;
-    t4.start_sample = sr / 2; t4.pan_x = 0.6f; t4.pan_y = -0.5f; t4.volume_db = -3.0f;
+    t4.pan_x = 0.6f; t4.pan_y = -0.5f; t4.volume_db = -3.0f;
     proj.tracks.push_back(t4);
 
     Track t5;
     t5.id = "trk_bed"; t5.kind = TrackKind::Audio; t5.name = "Surround 5.1 Bed";
-    t5.audio_file = "assets/audio/bed_5_1.flac";
+    { AudioClip c; c.file = "assets/audio/bed_5_1.flac"; t5.setSingleClip(c); }
     t5.channels = 6; t5.channel_layout = ChannelLayout::Surround51; t5.channel_mask = kMask51;
     t5.volume_db = -4.0f;
     proj.tracks.push_back(t5);

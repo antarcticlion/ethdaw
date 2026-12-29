@@ -43,7 +43,7 @@ public:
     bool openProjectFile(const QString& ethdaw_path);
     bool createDemoProject(const QString& dir_path, ChannelLayout layout = ChannelLayout::Surround51);
     MidiEditorWindow* openMidiEditor(const QString& track_id);
-    WaveEditorWindow* openWaveEditor(const QString& track_id);
+    WaveEditorWindow* openWaveEditor(const QString& track_id, int clip_idx = 0);
     // Native VST3 GUI priority with automatic Vst3ParamDialog fallback
     QWidget* openInstrumentEditor(const QString& track_id);
     QWidget* openInstrumentEditorByInstId(const QString& inst_id);
@@ -106,6 +106,14 @@ private:
     std::string current_project_path_;
     QMenu* file_menu_ = nullptr;
     QList<QAction*> recent_menu_actions_;
+
+    // Waveform clip clipboard (timeline lane context menu)
+    AudioClip clipboard_clip_;
+    bool has_clipboard_clip_ = false;
+    void duplicateClip(const std::string& track_id, int clip_idx);
+    void deleteClip(const std::string& track_id, int clip_idx);
+    void pasteClipAt(int lane_idx, int64_t timeline_sample);
+    void pasteClipAsNewTrack(int lane_idx, int64_t timeline_sample);
     MixerEngine engine_;
     AudioOutputDevice audio_out_;
     MidiInputManager midi_in_;

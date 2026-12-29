@@ -135,7 +135,7 @@ void testMultichannelWaveEditorAndLiveEngineSync() {
     ta.id = "trk_bed";
     ta.kind = TrackKind::Audio;
     ta.name = "5.1 Bed";
-    ta.audio_file = "assets/audio/bed_5_1.flac";
+    { AudioClip c; c.file = "assets/audio/bed_5_1.flac"; ta.setSingleClip(c); }
     ta.channels = 6;
     ta.channel_layout = ChannelLayout::Surround51;
     ta.channel_mask = kMask51;
@@ -151,7 +151,7 @@ void testMultichannelWaveEditorAndLiveEngineSync() {
     AudioBuffer eng_buf;
     CHECK(engine.getAudioBuffer("trk_bed", eng_buf) && eng_buf.numChannels() == 6, "getAudioBuffer 5.1 failed");
 
-    WaveEditSession wsession("trk_bed", "5.1 Bed", eng_buf, loaded.resolveAssetPath(ta.audio_file));
+    WaveEditSession wsession("trk_bed", "5.1 Bed", eng_buf, loaded.resolveAssetPath(ta.clips[0].file));
     QObject::connect(&wsession, &WaveEditSession::bufferChanged, [&]() {
         engine.updateAudioBuffer("trk_bed", wsession.buffer());
     });

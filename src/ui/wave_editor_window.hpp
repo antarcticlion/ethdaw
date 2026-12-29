@@ -20,7 +20,7 @@ public:
     void setPlayheadFrame(int64_t local_frame);
 
 signals:
-    void audioSaved(const QString& track_id, const QString& audio_path);
+    void audioSaved(const QString& track_id, int clip_idx, const QString& audio_path);
     void playRequested();
     void playRangeRequested(qint64 startFrame, qint64 endFrame, bool hasSelection);
     void pauseRequested();

@@ -607,16 +607,123 @@ void MainWindow::duplicateTrack(const std::string& track_id) {
             QString::fromStdString(project_.tracks[static_cast<size_t>(idx + 1)].name), 3000);
 }
 
+void MainWindow::duplicateClip(const std::string& track_id, int clip_idx) {
+    Track* t = project_.findTrack(track_id);
+    if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
+    const AudioClip src = t->clips[static_cast<size_t>(clip_idx)];
+    int64_t len = 0;
+    AudioBuffer buf;
+    if (engine_.getAudioClipBuffer(track_id, static_cast<size_t>(clip_idx), buf) && !buf.empty()) {
+        len = src.lengthSamples(static_cast<int64_t>(buf.numFrames()));
+    }
+    AudioClip dup = src;
+    dup.start_sample = src.start_sample + len;
+    t->clips.push_back(dup);
+    reloadEngineAndUi();
+    statusBar()->showMessage(QStringLiteral("波形を複製: ") +
+                                 QFileInfo(QString::fromStdString(dup.file)).fileName(), 3000);
+}
+
+void MainWindow::deleteClip(const std::string& track_id, int clip_idx) {
+    Track* t = project_.findTrack(track_id);
+    if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
+    t->clips.erase(t->clips.begin() + clip_idx);
+    reloadEngineAndUi();
+    statusBar()->showMessage(QStringLiteral("波形を削除しました"), 3000);
+}
+
+void MainWindow::pasteClipAt(int lane_idx, int64_t timeline_sample) {
+    if (!has_clipboard_clip_) return;
+    if (lane_idx < 0 || lane_idx >= static_cast<int>(project_.tracks.size())) return;
+    Track* t = &project_.tracks[static_cast<size_t>(lane_idx)];
+    if (t->kind != TrackKind::Audio) return;
+    AudioClip c = clipboard_clip_;
+    c.start_sample = std::max<int64_t>(0, timeline_sample);
+    t->clips.push_back(c);
+    reloadEngineAndUi();
+    statusBar()->showMessage(QStringLiteral("波形を貼り付けました"), 3000);
+}
+
+void MainWindow::pasteClipAsNewTrack(int lane_idx, int64_t timeline_sample) {
+    if (!has_clipboard_clip_) return;
+    Track nt;
+    nt.id = "trk_audio_" + std::to_string(project_.tracks.size() + 1);
+    for (int s = 2; project_.findTrack(nt.id) != nullptr; ++s) {
+        nt.id = "trk_audio_" + std::to_string(project_.tracks.size() + 1) + "_" +
+                std::to_string(s);
+    }
+    nt.kind = TrackKind::Audio;
+    nt.name = QFileInfo(QString::fromStdString(clipboard_clip_.file)).baseName().toStdString() +
+              " (pasted)";
+    nt.color_hex = "#2ECC71";
+    AudioClip c = clipboard_clip_;
+    c.start_sample = std::max<int64_t>(0, timeline_sample);
+    nt.clips = {c};
+    AudioBuffer probe;
+    if (AudioIO::readFile(project_.resolveAssetPath(c.file), probe)) {
+        nt.channels = static_cast<uint32_t>(probe.numChannels());
+        nt.channel_layout = probe.layout;
+        nt.channel_mask = probe.channel_mask;
+    }
+    const int at = std::clamp(lane_idx + 1, 0, static_cast<int>(project_.tracks.size()));
+    project_.tracks.insert(project_.tracks.begin() + at, std::move(nt));
+    reloadEngineAndUi();
+    statusBar()->showMessage(QStringLiteral("波形を新しいトラックに貼り付けました"), 3000);
+}
+
 void MainWindow::showLaneContextMenu(int lane_idx, int clip_idx,
                                      const QPoint& global_pos, int64_t timeline_sample) {
-    (void)clip_idx;
-    (void)timeline_sample;
     if (lane_idx < 0 || lane_idx >= static_cast<int>(project_.tracks.size())) return;
-    const std::string tid = project_.tracks[static_cast<size_t>(lane_idx)].id;
+    const Track& trk = project_.tracks[static_cast<size_t>(lane_idx)];
+    const std::string tid = trk.id;
+    const bool is_audio = trk.kind == TrackKind::Audio;
+    const bool clip_hit = is_audio && clip_idx >= 0 &&
+                          clip_idx < static_cast<int>(trk.clips.size());
+
     QMenu menu(this);
-    QAction* dup = menu.addAction(QStringLiteral("トラックを複製"));
+    QAction* dup_trk = menu.addAction(QStringLiteral("トラックを複製"));
+    QAction* copy_act = nullptr;
+    QAction* dup_clip_act = nullptr;
+    QAction* del_clip_act = nullptr;
+    QAction* open_wave_act = nullptr;
+    if (clip_hit) {
+        copy_act = menu.addAction(QStringLiteral("波形をコピー"));
+        dup_clip_act = menu.addAction(QStringLiteral("波形を複製（直後に追加）"));
+        del_clip_act = menu.addAction(QStringLiteral("波形を削除"));
+        open_wave_act = menu.addAction(QStringLiteral("波形エディタで開く"));
+    }
+    QAction* paste_act = nullptr;
+    QAction* paste_new_act = nullptr;
+    if (has_clipboard_clip_) {
+        if (is_audio) {
+            paste_act = menu.addAction(QStringLiteral("波形を貼り付け（この位置）"));
+        }
+        paste_new_act = menu.addAction(QStringLiteral("新しいオーディオトラックとして貼り付け"));
+    }
+
     QAction* chosen = menu.exec(global_pos);
-    if (chosen == dup) duplicateTrack(tid);
+    if (!chosen) return;
+    if (chosen == dup_trk) {
+        duplicateTrack(tid);
+    } else if (chosen == copy_act) {
+        if (Track* t = project_.findTrack(tid)) {
+            clipboard_clip_ = t->clips[static_cast<size_t>(clip_idx)];
+            has_clipboard_clip_ = true;
+            statusBar()->showMessage(QStringLiteral("波形をコピー: ") +
+                                         QFileInfo(QString::fromStdString(clipboard_clip_.file)).fileName(),
+                                     3000);
+        }
+    } else if (chosen == dup_clip_act) {
+        duplicateClip(tid, clip_idx);
+    } else if (chosen == del_clip_act) {
+        deleteClip(tid, clip_idx);
+    } else if (chosen == open_wave_act) {
+        openWaveEditor(QString::fromStdString(tid), clip_idx);
+    } else if (chosen == paste_act) {
+        pasteClipAt(lane_idx, timeline_sample);
+    } else if (chosen == paste_new_act) {
+        pasteClipAsNewTrack(lane_idx, timeline_sample);
+    }
 }
 
 void MainWindow::onOpenProject() {
@@ -904,13 +1011,13 @@ bool MainWindow::createDemoProject(const QString& dir_path, ChannelLayout layout
     proj.tracks.push_back(t3);
 
     Track t4; t4.id = "trk_chime"; t4.kind = TrackKind::Audio; t4.name = "Mono Chime";
-    t4.audio_file = "assets/audio/chime_mono.wav";
+    { AudioClip c; c.file = "assets/audio/chime_mono.wav"; c.start_sample = sr / 2; t4.setSingleClip(c); }
     t4.channels = 1; t4.channel_layout = ChannelLayout::Mono; t4.channel_mask = kMaskMono;
-    t4.start_sample = sr / 2; t4.pan_x = 0.6f; t4.pan_y = -0.5f; t4.volume_db = -3.0f; t4.color_hex = "#2ECC71";
+    t4.pan_x = 0.6f; t4.pan_y = -0.5f; t4.volume_db = -3.0f; t4.color_hex = "#2ECC71";
     proj.tracks.push_back(t4);
 
     Track t5; t5.id = "trk_bed"; t5.kind = TrackKind::Audio; t5.name = "Surround 5.1 Bed";
-    t5.audio_file = "assets/audio/bed_5_1.flac";
+    { AudioClip c; c.file = "assets/audio/bed_5_1.flac"; t5.setSingleClip(c); }
     t5.channels = 6; t5.channel_layout = ChannelLayout::Surround51; t5.channel_mask = kMask51;
     t5.volume_db = -4.0f; t5.color_hex = "#1ABC9C";
     proj.tracks.push_back(t5);
@@ -1032,14 +1139,14 @@ void MainWindow::onFreezeMidiTracks() {
         }
         at.name = tname + " (frozen)";
         at.color_hex = orig ? orig->color_hex : "#4A90E2";
-        at.audio_file = current_project_path_.empty()
-                            ? abs_path.toStdString()
-                            : project_dir.relativeFilePath(abs_path).toStdString();
+        { AudioClip c;
+          c.file = current_project_path_.empty()
+                       ? abs_path.toStdString()
+                       : project_dir.relativeFilePath(abs_path).toStdString();
+          at.setSingleClip(c); }
         at.channels = static_cast<uint32_t>(buf.numChannels());
         at.channel_layout = buf.layout;
         at.channel_mask = buf.channel_mask;
-        at.start_sample = 0;
-        at.trim_end_sample = -1;
         if (orig) orig->mute = true; // before push_back may reallocate tracks
         project_.tracks.push_back(at);
 
@@ -1154,14 +1261,14 @@ void MainWindow::freezeSingleTrack(const std::string& track_id) {
     at.name = tname + " (frozen)";
     at.color_hex = it->color_hex;
     at.mute = true; // inserted muted; unmute after muting the MIDI track
-    at.audio_file = current_project_path_.empty()
-                        ? abs_path.toStdString()
-                        : project_dir.relativeFilePath(abs_path).toStdString();
+    { AudioClip c;
+      c.file = current_project_path_.empty()
+                   ? abs_path.toStdString()
+                   : project_dir.relativeFilePath(abs_path).toStdString();
+      at.setSingleClip(c); }
     at.channels = static_cast<uint32_t>(buf.numChannels());
     at.channel_layout = buf.layout;
     at.channel_mask = buf.channel_mask;
-    at.start_sample = 0;
-    at.trim_end_sample = -1;
 
     it->mute = true; // before insert may reallocate tracks
     project_.tracks.insert(it + 1, at);
@@ -1187,7 +1294,7 @@ void MainWindow::onAddAudioTrack() {
     t.id = "trk_audio_" + std::to_string(project_.tracks.size() + 1);
     t.kind = TrackKind::Audio;
     t.name = QFileInfo(wav_path).baseName().toStdString();
-    t.audio_file = wav_path.toStdString();
+    { AudioClip c; c.file = wav_path.toStdString(); t.setSingleClip(c); }
     t.channels = static_cast<uint32_t>(probe.numChannels());
     t.channel_layout = probe.layout;
     t.channel_mask = probe.channel_mask;
@@ -1260,12 +1367,14 @@ MidiEditorWindow* MainWindow::openMidiEditor(const QString& track_id) {
     return win;
 }
 
-WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
+WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id, int clip_idx) {
     std::string sid = track_id.toStdString();
     Track* trk = project_.findTrack(sid);
     if (!trk || trk->kind != TrackKind::Audio) return nullptr;
+    if (clip_idx < 0 || clip_idx >= static_cast<int>(trk->clips.size())) return nullptr;
+    const std::string skey = sid + "#" + std::to_string(clip_idx);
 
-    auto eit = wave_editors_.find(sid);
+    auto eit = wave_editors_.find(skey);
     if (eit != wave_editors_.end() && eit->second) {
         eit->second->show();
         eit->second->raise();
@@ -1275,7 +1384,7 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
 
     WaveEditSession* session = nullptr;
     bool deferred_load = false;
-    auto sit = wave_sessions_.find(sid);
+    auto sit = wave_sessions_.find(skey);
     if (sit != wave_sessions_.end() && sit->second) {
         session = sit->second;
     } else {
@@ -1284,21 +1393,23 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
         AudioBuffer buf;
         buf.allocate(trk->channels > 0 ? trk->channels : 2, 0, project_.sample_rate,
                      trk->channel_layout, trk->channel_mask);
-        std::string resolved_audio = project_.resolveAssetPath(trk->audio_file);
+        std::string resolved_audio =
+            project_.resolveAssetPath(trk->clips[static_cast<size_t>(clip_idx)].file);
         session = new WaveEditSession(sid, trk->name, buf, resolved_audio, this);
-        wave_sessions_[sid] = session;
+        session->setClipIndex(clip_idx);
+        wave_sessions_[skey] = session;
         deferred_load = true;
 
         // Live sync from Wave Editor -> MixerEngine & Timeline!
         connect(session, &WaveEditSession::bufferChanged, this, [this, sid, session]() {
-            engine_.updateAudioBuffer(sid, session->buffer());
+            engine_.updateAudioBuffer(sid, session->buffer(), session->clipIndex());
             timeline_->rebuildCache();
         });
     }
 
     auto* win = new WaveEditorWindow(session, this);
-    wave_editors_[sid] = win;
-    connect(win, &WaveEditorWindow::audioSaved, this, [this](const QString& tid, const QString& path) {
+    wave_editors_[skey] = win;
+    connect(win, &WaveEditorWindow::audioSaved, this, [this](const QString& tid, int cidx, const QString& path) {
         if (Track* t = project_.findTrack(tid.toStdString())) {
             QString rel = path;
             if (!project_.base_dir.empty()) {
@@ -1308,21 +1419,28 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
                     rel = base.relativeFilePath(path);
                 }
             }
-            t->audio_file = rel.toStdString();
+            if (cidx >= 0 && cidx < static_cast<int>(t->clips.size())) {
+                t->clips[static_cast<size_t>(cidx)].file = rel.toStdString();
+            }
             reloadEngineAndUi();
         }
         statusBar()->showMessage("Audio asset saved: " + path, 3500);
     });
-    connect(win, &QObject::destroyed, this, [this, sid]() {
-        wave_editors_.erase(sid);
+    connect(win, &QObject::destroyed, this, [this, skey]() {
+        wave_editors_.erase(skey);
     });
     connect(win, &WaveEditorWindow::playRequested, this, &MainWindow::onPlay);
     connect(win, &WaveEditorWindow::pauseRequested, this, &MainWindow::onPause);
     connect(win, &WaveEditorWindow::playRangeRequested, this,
-            [this, sid](qint64 s, qint64 e, bool has_sel) {
+            [this, sid, clip_idx](qint64 s, qint64 e, bool has_sel) {
                 if (has_sel && e > s) {
                     int64_t base = 0;
-                    if (Track* t = project_.findTrack(sid)) base = t->start_sample;
+                    if (Track* t = project_.findTrack(sid)) {
+                        if (clip_idx >= 0 && clip_idx < static_cast<int>(t->clips.size())) {
+                            base = t->clips[static_cast<size_t>(clip_idx)].start_sample +
+                                   t->clips[static_cast<size_t>(clip_idx)].trim_start_sample;
+                        }
+                    }
                     seekToSample(base + static_cast<int64_t>(s));
                     engine_.setLoop(true, base + static_cast<int64_t>(s),
                                     base + static_cast<int64_t>(e));
@@ -1346,10 +1464,10 @@ WaveEditorWindow* MainWindow::openWaveEditor(const QString& track_id) {
         // Start loading only after "Loading..." has actually been painted,
         // otherwise a 0ms timer can win the race against the first paint.
         connect(win->waveWidget(), &WaveEditorWidget::firstPaintDone, this,
-                [this, sid, session, guard]() {
+                [this, sid, clip_idx, session, guard]() {
                     if (!guard) return;
                     AudioBuffer buf;
-                    if (!engine_.getAudioBuffer(sid, buf)) {
+                    if (!engine_.getAudioClipBuffer(sid, static_cast<size_t>(clip_idx), buf)) {
                         if (Track* t = project_.findTrack(sid)) {
                             buf.allocate(t->channels > 0 ? t->channels : 2, 0, project_.sample_rate,
                                          t->channel_layout, t->channel_mask);
@@ -2136,8 +2254,21 @@ void MainWindow::onUiTick() {
     }
     for (auto& kv : wave_editors_) {
         if (kv.second) {
+            // Editor map keys are "track_id#clip_idx"
+            const std::string key = kv.first;
+            const size_t hash = key.rfind('#');
+            const std::string tid = (hash == std::string::npos) ? key : key.substr(0, hash);
+            int cidx = 0;
+            if (hash != std::string::npos) {
+                try { cidx = std::stoi(key.substr(hash + 1)); } catch (...) { cidx = 0; }
+            }
             int64_t offset = 0;
-            if (const Track* t = project_.findTrack(kv.first)) offset = t->start_sample;
+            if (const Track* t = project_.findTrack(tid)) {
+                if (cidx >= 0 && cidx < static_cast<int>(t->clips.size())) {
+                    const AudioClip& clip = t->clips[static_cast<size_t>(cidx)];
+                    offset = clip.start_sample - clip.trim_start_sample;
+                }
+            }
             kv.second->setPlayheadFrame(disp_pos - offset);
         }
     }

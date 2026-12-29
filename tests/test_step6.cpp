@@ -227,7 +227,7 @@ void testMixerEngineVst3ProjectStateAndOfflineBounce() {
 
     Track ta;
     ta.id = "trk_bed"; ta.kind = TrackKind::Audio; ta.name = "5.1 Bed";
-    ta.audio_file = "assets/audio/bed_51.flac";
+    { AudioClip c; c.file = "assets/audio/bed_51.flac"; ta.setSingleClip(c); }
     ta.channels = 6; ta.channel_layout = ChannelLayout::Surround51; ta.channel_mask = kMask51;
     proj.tracks.push_back(ta);
 

@@ -95,33 +95,40 @@ void TimelineWidget::rebuildCache() {
                 lane.duration_sec = max_end;
             }
         } else {
-            AudioBuffer buf;
-            if (engine_->getAudioBuffer(trk.id, buf) && !buf.empty()) {
-                int64_t src_len = static_cast<int64_t>(buf.numFrames());
-                int64_t t0 = std::clamp<int64_t>(trk.trim_start_sample, 0, src_len);
-                int64_t t1 = (trk.trim_end_sample >= 0) ? std::min<int64_t>(trk.trim_end_sample, src_len) : src_len;
-                int64_t clip_len = std::max<int64_t>(0, t1 - t0);
-                lane.start_sec = static_cast<double>(trk.start_sample) / sr;
-                lane.duration_sec = static_cast<double>(clip_len) / sr;
-                lane.audio_channels = static_cast<uint32_t>(buf.numChannels());
+            lane.clips.clear();
+            for (size_t ci = 0; ci < trk.clips.size(); ++ci) {
+                const AudioClip& clip = trk.clips[ci];
+                TrackLaneCache::ClipCache cc;
+                AudioBuffer buf;
+                if (engine_->getAudioClipBuffer(trk.id, ci, buf) && !buf.empty()) {
+                    int64_t src_len = static_cast<int64_t>(buf.numFrames());
+                    int64_t t0 = std::clamp<int64_t>(clip.trim_start_sample, 0, src_len);
+                    int64_t t1 = (clip.trim_end_sample >= 0)
+                                     ? std::min<int64_t>(clip.trim_end_sample, src_len)
+                                     : src_len;
+                    int64_t clip_len = std::max<int64_t>(0, t1 - t0);
+                    cc.start_sec = static_cast<double>(clip.start_sample) / sr;
+                    cc.duration_sec = static_cast<double>(clip_len) / sr;
 
-                // Build 200 bins/sec peak envelope
-                constexpr double kBinsPerSec = 200.0;
-                size_t num_bins = static_cast<size_t>(std::ceil(lane.duration_sec * kBinsPerSec));
-                lane.wave_peaks.assign(num_bins, 0.0f);
-                size_t spb = std::max<size_t>(1, static_cast<size_t>(sr / kBinsPerSec));
-                for (size_t b = 0; b < num_bins; ++b) {
-                    size_t f0 = static_cast<size_t>(t0) + b * spb;
-                    size_t f1 = std::min<size_t>(static_cast<size_t>(t1), f0 + spb);
-                    float pk = 0.0f;
-                    for (size_t c = 0; c < buf.numChannels(); ++c) {
-                        const float* ch = buf.channels[c].data();
-                        for (size_t f = f0; f < f1; ++f) {
-                            pk = std::max(pk, std::fabs(ch[f]));
+                    // Build 200 bins/sec peak envelope
+                    constexpr double kBinsPerSec = 200.0;
+                    size_t num_bins = static_cast<size_t>(std::ceil(cc.duration_sec * kBinsPerSec));
+                    cc.wave_peaks.assign(num_bins, 0.0f);
+                    size_t spb = std::max<size_t>(1, static_cast<size_t>(sr / kBinsPerSec));
+                    for (size_t b = 0; b < num_bins; ++b) {
+                        size_t f0 = static_cast<size_t>(t0) + b * spb;
+                        size_t f1 = std::min<size_t>(static_cast<size_t>(t1), f0 + spb);
+                        float pk = 0.0f;
+                        for (size_t c = 0; c < buf.numChannels(); ++c) {
+                            const float* ch = buf.channels[c].data();
+                            for (size_t f = f0; f < f1; ++f) {
+                                pk = std::max(pk, std::fabs(ch[f]));
+                            }
                         }
+                        cc.wave_peaks[b] = pk;
                     }
-                    lane.wave_peaks[b] = pk;
                 }
+                lane.clips.push_back(std::move(cc));
             }
         }
         lanes_.push_back(std::move(lane));
@@ -159,19 +166,16 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
         p.setPen(QColor(46, 50, 58));
         p.drawLine(0, y0 + rh - 1, width(), y0 + rh - 1);
 
-        if (lane.duration_sec <= 0.0) continue;
-
-        int clip_x = static_cast<int>(std::round(lane.start_sec * pixels_per_sec_));
-        int clip_w = std::max(4, static_cast<int>(std::round(lane.duration_sec * pixels_per_sec_)));
-        QRect clip_rect(clip_x, y0 + 5, clip_w, rh - 10);
-
-        QColor fill = lane.color;
-        fill.setAlpha(55);
-        p.fillRect(clip_rect, fill);
-        p.setPen(lane.color);
-        p.drawRect(clip_rect);
-
         if (lane.kind == TrackKind::Midi) {
+            if (lane.duration_sec <= 0.0) continue;
+            int clip_x = static_cast<int>(std::round(lane.start_sec * pixels_per_sec_));
+            int clip_w = std::max(4, static_cast<int>(std::round(lane.duration_sec * pixels_per_sec_)));
+            QRect clip_rect(clip_x, y0 + 5, clip_w, rh - 10);
+            QColor fill = lane.color;
+            fill.setAlpha(55);
+            p.fillRect(clip_rect, fill);
+            p.setPen(lane.color);
+            p.drawRect(clip_rect);
             // Draw mini MIDI note bars (only those intersecting the exposed rect)
             if (!lane.midi_notes.empty()) {
                 const int span = std::max(12, static_cast<int>(lane.pitch_max) - static_cast<int>(lane.pitch_min) + 2);
@@ -188,19 +192,32 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
                 }
             }
         } else {
-            // Draw downsampled waveform envelope
-            int mid_y = clip_rect.center().y();
-            int half_h = (clip_rect.height() - 6) / 2;
-            p.setPen(lane.color.lighter(130));
-            constexpr double kBinsPerSec = 200.0;
-            const int px0 = std::max(0, vis.x() - clip_x);
-            const int px1 = std::min(clip_w, vis.right() - clip_x + 1);
-            for (int px = px0; px < px1; ++px) {
-                double sec = static_cast<double>(px) / pixels_per_sec_;
-                size_t bin = static_cast<size_t>(sec * kBinsPerSec);
-                if (bin < lane.wave_peaks.size()) {
-                    int amp = static_cast<int>(std::clamp(lane.wave_peaks[bin], 0.0f, 1.0f) * half_h);
-                    p.drawLine(clip_x + px, mid_y - amp, clip_x + px, mid_y + amp);
+            // Draw each placed waveform clip on this lane
+            for (const auto& cc : lane.clips) {
+                if (cc.duration_sec <= 0.0) continue;
+                const int clip_x = static_cast<int>(std::round(cc.start_sec * pixels_per_sec_));
+                const int clip_w = std::max(4, static_cast<int>(std::round(cc.duration_sec * pixels_per_sec_)));
+                const QRect clip_rect(clip_x, y0 + 5, clip_w, rh - 10);
+                if (clip_rect.right() < vis.x() || clip_rect.left() > vis.right()) continue;
+                QColor fill = lane.color;
+                fill.setAlpha(55);
+                p.fillRect(clip_rect, fill);
+                p.setPen(lane.color);
+                p.drawRect(clip_rect);
+
+                int mid_y = clip_rect.center().y();
+                int half_h = (clip_rect.height() - 6) / 2;
+                p.setPen(lane.color.lighter(130));
+                constexpr double kBinsPerSec = 200.0;
+                const int px0 = std::max(0, vis.x() - clip_x);
+                const int px1 = std::min(clip_w, vis.right() - clip_x + 1);
+                for (int px = px0; px < px1; ++px) {
+                    double sec = static_cast<double>(px) / pixels_per_sec_;
+                    size_t bin = static_cast<size_t>(sec * kBinsPerSec);
+                    if (bin < cc.wave_peaks.size()) {
+                        int amp = static_cast<int>(std::clamp(cc.wave_peaks[bin], 0.0f, 1.0f) * half_h);
+                        p.drawLine(clip_x + px, mid_y - amp, clip_x + px, mid_y + amp);
+                    }
                 }
             }
         }
@@ -303,11 +320,23 @@ void TimelineWidget::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::RightButton) {
         const int lane_idx = (event->pos().y() - kRulerHeight) / TrackRowWidget::kRowHeight;
         int64_t sample = 0;
+        int clip_idx = -1;
+        const double sec = std::max(0.0, static_cast<double>(event->pos().x()) / pixels_per_sec_);
         if (engine_ && engine_->sampleRate() > 0) {
-            double sec = std::max(0.0, static_cast<double>(event->pos().x()) / pixels_per_sec_);
             sample = static_cast<int64_t>(std::llround(sec * static_cast<double>(engine_->sampleRate())));
         }
-        emit laneContextMenuRequested(lane_idx, -1, event->globalPos(), sample);
+        if (lane_idx >= 0 && lane_idx < static_cast<int>(lanes_.size()) &&
+            lanes_[static_cast<size_t>(lane_idx)].kind == TrackKind::Audio) {
+            const auto& clips = lanes_[static_cast<size_t>(lane_idx)].clips;
+            for (size_t ci = 0; ci < clips.size(); ++ci) {
+                if (sec >= clips[ci].start_sec &&
+                    sec < clips[ci].start_sec + clips[ci].duration_sec) {
+                    clip_idx = static_cast<int>(ci);
+                    break;
+                }
+            }
+        }
+        emit laneContextMenuRequested(lane_idx, clip_idx, event->globalPos(), sample);
         return;
     }
     if (event->button() == Qt::LeftButton) {

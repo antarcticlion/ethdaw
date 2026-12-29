@@ -40,6 +40,25 @@ enum class TrackKind {
     Audio
 };
 
+// One placed waveform on an audio track lane (placements may overlap).
+struct AudioClip {
+    std::string file;              // Relative path to external WAV/FLAC
+    int64_t start_sample = 0;      // Placement offset on timeline
+    int64_t trim_start_sample = 0; // Non-destructive trim start within source file
+    int64_t trim_end_sample = -1;  // -1 = full file length
+    int64_t fade_in_samples = 0;
+    int64_t fade_out_samples = 0;
+    float clip_gain_db = 0.0f;
+
+    int64_t lengthSamples(int64_t src_frames) const {
+        const int64_t t0 = std::clamp<int64_t>(trim_start_sample, 0, src_frames);
+        const int64_t t1 = (trim_end_sample >= 0)
+                               ? std::min<int64_t>(trim_end_sample, src_frames)
+                               : src_frames;
+        return std::max<int64_t>(0, t1 - t0);
+    }
+};
+
 struct Track {
     std::string id;
     TrackKind kind = TrackKind::Midi;
@@ -77,17 +96,19 @@ struct Track {
         return ids;
     }
 
-    // Audio track fields (1 track = 1 external multichannel WAV/FLAC file)
-    std::string audio_file;    // Relative path to external WAV/FLAC (e.g. "assets/audio/bed_5_1.flac")
-    uint32_t channels = 2;     // 1..8
+    // Audio track fields (1 track = 1 lane holding 1..N placed waveforms)
+    uint32_t channels = 2;     // 1..8 (from the first loaded clip)
     ChannelLayout channel_layout = ChannelLayout::Stereo;
     uint32_t channel_mask = kMaskStereo;
-    int64_t start_sample = 0;      // Placement offset on timeline
-    int64_t trim_start_sample = 0; // Non-destructive trim start within source file
-    int64_t trim_end_sample = -1;  // -1 = full file length
-    int64_t fade_in_samples = 0;
-    int64_t fade_out_samples = 0;
-    float clip_gain_db = 0.0f;
+    std::vector<AudioClip> clips;
+
+    const AudioClip* primaryClip() const {
+        return clips.empty() ? nullptr : &clips.front();
+    }
+    AudioClip* primaryClip() {
+        return clips.empty() ? nullptr : &clips.front();
+    }
+    void setSingleClip(const AudioClip& c) { clips = {c}; }
 };
 
 struct MasterBusConfig {

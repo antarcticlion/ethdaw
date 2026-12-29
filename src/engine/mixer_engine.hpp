@@ -50,8 +50,21 @@ struct RuntimeMidiTrack {
 };
 
 struct RuntimeAudioTrack {
+    static constexpr size_t kNoBuffer = ~size_t(0);
     std::string track_id;
-    AudioBuffer buffer; // Resampled to project.sample_rate if needed
+    std::vector<AudioBuffer> buffers;   // Distinct clip files, resampled to project rate
+    std::vector<size_t> clip_buffer;    // Parallel to Track::clips (kNoBuffer = missing)
+
+    const AudioBuffer* primaryBuffer() const {
+        if (clip_buffer.empty() || clip_buffer.front() == kNoBuffer ||
+            clip_buffer.front() >= buffers.size()) return nullptr;
+        return &buffers[clip_buffer.front()];
+    }
+    const AudioBuffer* clipBuffer(size_t idx) const {
+        if (idx >= clip_buffer.size() || clip_buffer[idx] == kNoBuffer ||
+            clip_buffer[idx] >= buffers.size()) return nullptr;
+        return &buffers[clip_buffer[idx]];
+    }
 };
 
 // Unified real-time & offline multichannel DAW mixing engine
@@ -106,11 +119,12 @@ public:
     Result updateMidiDocument(const std::string& track_id, const MidiDocument& doc);
 
     // Update a track's AudioBuffer in memory (used by Wave Editor)
-    Result updateAudioBuffer(const std::string& track_id, const AudioBuffer& buf);
+    Result updateAudioBuffer(const std::string& track_id, const AudioBuffer& buf, int clip_idx = -1);
 
     // Read-only snapshots for GUI timeline / editors
     bool getMidiDocument(const std::string& track_id, MidiDocument& out) const;
     bool getAudioBuffer(const std::string& track_id, AudioBuffer& out) const;
+    bool getAudioClipBuffer(const std::string& track_id, size_t clip_idx, AudioBuffer& out) const;
 
     // Live track mixer control (thread-safe)
     void setTrackVolumeDb(const std::string& track_id, float db);

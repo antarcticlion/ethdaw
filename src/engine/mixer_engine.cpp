@@ -177,18 +177,31 @@ Result MixerEngine::loadProject(const Project& project, uint32_t max_block_size)
         } else {
             RuntimeAudioTrack rat;
             rat.track_id = trk.id;
-            if (!trk.audio_file.empty()) {
-                std::string full_path = project_.resolveAssetPath(trk.audio_file);
+            rat.clip_buffer.assign(trk.clips.size(), RuntimeAudioTrack::kNoBuffer);
+            std::unordered_map<std::string, size_t> by_path;
+            for (size_t ci = 0; ci < trk.clips.size(); ++ci) {
+                const AudioClip& clip = trk.clips[ci];
+                if (clip.file.empty()) continue;
+                std::string full_path = project_.resolveAssetPath(clip.file);
+                auto pit = by_path.find(full_path);
+                if (pit != by_path.end()) {
+                    rat.clip_buffer[ci] = pit->second;
+                    continue;
+                }
                 AudioBuffer loaded;
                 Result r = AudioIO::readFile(full_path, loaded);
                 if (!r) return Result::fail("Track '" + trk.id + "': " + r.error);
                 if (loaded.sample_rate != project_.sample_rate) {
                     loaded = resampleLinear(loaded, project_.sample_rate);
                 }
-                trk.channels = static_cast<uint32_t>(loaded.numChannels());
-                trk.channel_layout = loaded.layout;
-                trk.channel_mask = loaded.channel_mask;
-                rat.buffer = std::move(loaded);
+                if (rat.buffers.empty()) {
+                    trk.channels = static_cast<uint32_t>(loaded.numChannels());
+                    trk.channel_layout = loaded.layout;
+                    trk.channel_mask = loaded.channel_mask;
+                }
+                rat.clip_buffer[ci] = rat.buffers.size();
+                by_path.emplace(full_path, rat.buffers.size());
+                rat.buffers.push_back(std::move(loaded));
             }
             audio_tracks_[trk.id] = std::move(rat);
         }
@@ -492,17 +505,34 @@ Result MixerEngine::updateMidiDocument(const std::string& track_id, const MidiDo
     return Result::success();
 }
 
-Result MixerEngine::updateAudioBuffer(const std::string& track_id, const AudioBuffer& buf) {
+Result MixerEngine::updateAudioBuffer(const std::string& track_id, const AudioBuffer& buf, int clip_idx) {
     std::lock_guard<std::mutex> lock(mutex_);
     Track* trk = project_.findTrack(track_id);
     if (!trk) return Result::fail("Unknown track_id: " + track_id);
+    const int ci = (clip_idx >= 0) ? clip_idx : 0;
+    if (ci >= static_cast<int>(trk->clips.size())) {
+        return Result::fail("Track '" + track_id + "' has no clip " + std::to_string(ci));
+    }
     AudioBuffer copy = (buf.sample_rate != project_.sample_rate)
                            ? resampleLinear(buf, project_.sample_rate)
                            : buf;
-    trk->channels = static_cast<uint32_t>(copy.numChannels());
-    trk->channel_layout = copy.layout;
-    trk->channel_mask = copy.channel_mask;
-    audio_tracks_[track_id] = {track_id, std::move(copy)};
+    if (ci == 0) {
+        trk->channels = static_cast<uint32_t>(copy.numChannels());
+        trk->channel_layout = copy.layout;
+        trk->channel_mask = copy.channel_mask;
+    }
+    RuntimeAudioTrack& rat = audio_tracks_[track_id];
+    rat.track_id = track_id;
+    if (rat.clip_buffer.size() != trk->clips.size()) {
+        rat.clip_buffer.assign(trk->clips.size(), RuntimeAudioTrack::kNoBuffer);
+    }
+    size_t& slot = rat.clip_buffer[static_cast<size_t>(ci)];
+    if (slot != RuntimeAudioTrack::kNoBuffer && slot < rat.buffers.size()) {
+        rat.buffers[slot] = std::move(copy);
+    } else {
+        slot = rat.buffers.size();
+        rat.buffers.push_back(std::move(copy));
+    }
     return Result::success();
 }
 
@@ -518,7 +548,18 @@ bool MixerEngine::getAudioBuffer(const std::string& track_id, AudioBuffer& out) 
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = audio_tracks_.find(track_id);
     if (it == audio_tracks_.end()) return false;
-    out = it->second.buffer;
+    if (const AudioBuffer* pb = it->second.primaryBuffer()) out = *pb;
+    else out = AudioBuffer();
+    return true;
+}
+
+bool MixerEngine::getAudioClipBuffer(const std::string& track_id, size_t clip_idx,
+                                     AudioBuffer& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = audio_tracks_.find(track_id);
+    if (it == audio_tracks_.end()) return false;
+    if (const AudioBuffer* pb = it->second.clipBuffer(clip_idx)) out = *pb;
+    else out = AudioBuffer();
     return true;
 }
 
@@ -635,11 +676,14 @@ int64_t MixerEngine::totalLengthLocked() const {
         } else {
             auto it = audio_tracks_.find(trk.id);
             if (it != audio_tracks_.end()) {
-                int64_t src_len = static_cast<int64_t>(it->second.buffer.numFrames());
-                int64_t t_start = std::clamp<int64_t>(trk.trim_start_sample, 0, src_len);
-                int64_t t_end = (trk.trim_end_sample >= 0) ? std::min<int64_t>(trk.trim_end_sample, src_len) : src_len;
-                if (t_end > t_start) {
-                    max_len = std::max(max_len, trk.start_sample + (t_end - t_start));
+                for (size_t ci = 0; ci < trk.clips.size(); ++ci) {
+                    const AudioBuffer* pb = it->second.clipBuffer(ci);
+                    if (!pb) continue;
+                    const int64_t len = trk.clips[ci].lengthSamples(
+                        static_cast<int64_t>(pb->numFrames()));
+                    if (len > 0) {
+                        max_len = std::max(max_len, trk.clips[ci].start_sample + len);
+                    }
                 }
             }
         }
@@ -958,56 +1002,8 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         if (!isTrackAudible(trk)) continue;
 
         auto ait = audio_tracks_.find(trk.id);
-        if (ait == audio_tracks_.end() || ait->second.buffer.empty()) continue;
-        const AudioBuffer& src = ait->second.buffer;
-
-        int64_t src_len = static_cast<int64_t>(src.numFrames());
-        int64_t trim_start = std::clamp<int64_t>(trk.trim_start_sample, 0, src_len);
-        int64_t trim_end = (trk.trim_end_sample >= 0)
-                               ? std::min<int64_t>(trk.trim_end_sample, src_len)
-                               : src_len;
-        int64_t clip_len = trim_end - trim_start;
-        if (clip_len <= 0) continue;
-
-        int64_t clip_tl_start = trk.start_sample;
-        int64_t clip_tl_end = clip_tl_start + clip_len;
-
-        int64_t ov_start = std::max(block_start, clip_tl_start);
-        int64_t ov_end = std::min(block_end, clip_tl_end);
-        if (ov_end <= ov_start) continue;
-
-        uint32_t sch = static_cast<uint32_t>(src.numChannels());
-        if (scratch_audio_.numChannels() != sch || scratch_audio_.numFrames() < num_frames ||
-            scratch_audio_.layout != src.layout) {
-            scratch_audio_.allocate(sch, num_frames, project_.sample_rate, src.layout, src.channel_mask);
-        }
-        for (uint32_t c = 0; c < sch; ++c) {
-            std::fill(scratch_audio_.channels[c].begin(), scratch_audio_.channels[c].begin() + num_frames, 0.0f);
-        }
-
-        float clip_gain = dbToLinear(trk.clip_gain_db);
-        int64_t fade_in = std::max<int64_t>(0, trk.fade_in_samples);
-        int64_t fade_out = std::max<int64_t>(0, trk.fade_out_samples);
-
-        for (int64_t tl = ov_start; tl < ov_end; ++tl) {
-            int64_t rel = tl - clip_tl_start;
-            size_t src_idx = static_cast<size_t>(trim_start + rel);
-            uint32_t dst_idx = static_cast<uint32_t>(tl - block_start);
-
-            float env = clip_gain;
-            if (fade_in > 0 && rel < fade_in) {
-                env *= static_cast<float>(rel) / static_cast<float>(fade_in);
-            }
-            if (fade_out > 0 && rel >= clip_len - fade_out) {
-                env *= static_cast<float>(clip_len - 1 - rel) / static_cast<float>(fade_out);
-            }
-
-            for (uint32_t c = 0; c < sch; ++c) {
-                scratch_audio_.channels[c][dst_idx] = src.channels[c][src_idx] * env;
-            }
-        }
-
-        applyFxChain(trk.fx_slots, scratch_audio_, num_frames, nullptr);
+        if (ait == audio_tracks_.end()) continue;
+        const RuntimeAudioTrack& rat = ait->second;
 
         PanParams pp;
         pp.volume_db = trk.volume_db;
@@ -1015,9 +1011,64 @@ void MixerEngine::processBlockLocked(AudioBuffer& master_out, uint32_t num_frame
         pp.pan_y = trk.pan_y;
         pp.lfe_send_db = trk.lfe_send_db;
 
-        float pk = SurroundPanner::mixIntoBus(scratch_audio_, num_frames, master_out, pp);
-        if (i < kMaxMeterTracks) {
-            storeAtomicMax(track_peaks_[i], pk);
+        for (size_t ci = 0; ci < trk.clips.size(); ++ci) {
+            const AudioClip& clip = trk.clips[ci];
+            const AudioBuffer* pb = rat.clipBuffer(ci);
+            if (!pb || pb->empty()) continue;
+            const AudioBuffer& src = *pb;
+
+            int64_t src_len = static_cast<int64_t>(src.numFrames());
+            int64_t trim_start = std::clamp<int64_t>(clip.trim_start_sample, 0, src_len);
+            int64_t trim_end = (clip.trim_end_sample >= 0)
+                                   ? std::min<int64_t>(clip.trim_end_sample, src_len)
+                                   : src_len;
+            int64_t clip_len = trim_end - trim_start;
+            if (clip_len <= 0) continue;
+
+            int64_t clip_tl_start = clip.start_sample;
+            int64_t clip_tl_end = clip_tl_start + clip_len;
+
+            int64_t ov_start = std::max(block_start, clip_tl_start);
+            int64_t ov_end = std::min(block_end, clip_tl_end);
+            if (ov_end <= ov_start) continue;
+
+            uint32_t sch = static_cast<uint32_t>(src.numChannels());
+            if (scratch_audio_.numChannels() != sch || scratch_audio_.numFrames() < num_frames ||
+                scratch_audio_.layout != src.layout) {
+                scratch_audio_.allocate(sch, num_frames, project_.sample_rate, src.layout, src.channel_mask);
+            }
+            for (uint32_t c = 0; c < sch; ++c) {
+                std::fill(scratch_audio_.channels[c].begin(), scratch_audio_.channels[c].begin() + num_frames, 0.0f);
+            }
+
+            float clip_gain = dbToLinear(clip.clip_gain_db);
+            int64_t fade_in = std::max<int64_t>(0, clip.fade_in_samples);
+            int64_t fade_out = std::max<int64_t>(0, clip.fade_out_samples);
+
+            for (int64_t tl = ov_start; tl < ov_end; ++tl) {
+                int64_t rel = tl - clip_tl_start;
+                size_t src_idx = static_cast<size_t>(trim_start + rel);
+                uint32_t dst_idx = static_cast<uint32_t>(tl - block_start);
+
+                float env = clip_gain;
+                if (fade_in > 0 && rel < fade_in) {
+                    env *= static_cast<float>(rel) / static_cast<float>(fade_in);
+                }
+                if (fade_out > 0 && rel >= clip_len - fade_out) {
+                    env *= static_cast<float>(clip_len - 1 - rel) / static_cast<float>(fade_out);
+                }
+
+                for (uint32_t c = 0; c < sch; ++c) {
+                    scratch_audio_.channels[c][dst_idx] = src.channels[c][src_idx] * env;
+                }
+            }
+
+            applyFxChain(trk.fx_slots, scratch_audio_, num_frames, nullptr);
+
+            float pk = SurroundPanner::mixIntoBus(scratch_audio_, num_frames, master_out, pp);
+            if (i < kMaxMeterTracks) {
+                storeAtomicMax(track_peaks_[i], pk);
+            }
         }
     }
 

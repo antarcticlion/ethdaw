@@ -45,17 +45,21 @@ private:
         uint8_t pitch = 60;
     };
     struct TrackLaneCache {
+        struct ClipCache {
+            double start_sec = 0.0;
+            double duration_sec = 0.0;
+            // Downsampled mono peak envelope (0..1) at 200 bins/sec
+            std::vector<float> wave_peaks;
+        };
         std::string track_id;
         TrackKind kind = TrackKind::Midi;
         QColor color;
-        double start_sec = 0.0;
-        double duration_sec = 0.0;
+        double start_sec = 0.0;      // MIDI lane only
+        double duration_sec = 0.0;   // MIDI lane only
         std::vector<MidiPreviewNote> midi_notes;
         uint8_t pitch_min = 0;
         uint8_t pitch_max = 127;
-        // Downsampled mono peak envelope (0..1) at 200 bins/sec for fast waveform preview
-        std::vector<float> wave_peaks;
-        uint32_t audio_channels = 2;
+        std::vector<ClipCache> clips; // audio lanes; index-aligned with Track::clips
     };
 
     MixerEngine* engine_ = nullptr;

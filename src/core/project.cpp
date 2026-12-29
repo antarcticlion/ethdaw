@@ -136,8 +136,10 @@ Result Project::validate() const {
             if (trk.channels < 1 || trk.channels > 8) {
                 return Result::fail("Audio track '" + trk.id + "' channels must be 1..8");
             }
-            if (trk.start_sample < 0 || trk.trim_start_sample < 0) {
-                return Result::fail("Audio track '" + trk.id + "' has negative sample offset");
+            for (const auto& clip : trk.clips) {
+                if (clip.start_sample < 0 || clip.trim_start_sample < 0) {
+                    return Result::fail("Audio track '" + trk.id + "' has negative sample offset");
+                }
             }
         }
     }
@@ -261,16 +263,32 @@ Result Project::saveFile(const std::string& ethdaw_path, const Project& project)
                 to["instrument_ids_extra"] = std::move(extras);
             }
         } else {
-            to["audio_file"] = trk.audio_file;
             to["channels"] = trk.channels;
             to["channel_layout"] = channelLayoutToString(trk.channel_layout);
             to["channel_mask"] = trk.channel_mask;
-            to["start_sample"] = trk.start_sample;
-            to["trim_start_sample"] = trk.trim_start_sample;
-            to["trim_end_sample"] = trk.trim_end_sample;
-            to["fade_in_samples"] = trk.fade_in_samples;
-            to["fade_out_samples"] = trk.fade_out_samples;
-            to["clip_gain_db"] = static_cast<double>(trk.clip_gain_db);
+            JsonValue clips = JsonValue::makeArray();
+            for (const auto& clip : trk.clips) {
+                JsonValue co = JsonValue::makeObject();
+                co["file"] = clip.file;
+                co["start_sample"] = clip.start_sample;
+                co["trim_start_sample"] = clip.trim_start_sample;
+                co["trim_end_sample"] = clip.trim_end_sample;
+                co["fade_in_samples"] = clip.fade_in_samples;
+                co["fade_out_samples"] = clip.fade_out_samples;
+                co["clip_gain_db"] = static_cast<double>(clip.clip_gain_db);
+                clips.push_back(std::move(co));
+            }
+            to["clips"] = std::move(clips);
+            // Legacy mirror of clip 0 so older builds can still open the file.
+            if (const AudioClip* c0 = trk.primaryClip()) {
+                to["audio_file"] = c0->file;
+                to["start_sample"] = c0->start_sample;
+                to["trim_start_sample"] = c0->trim_start_sample;
+                to["trim_end_sample"] = c0->trim_end_sample;
+                to["fade_in_samples"] = c0->fade_in_samples;
+                to["fade_out_samples"] = c0->fade_out_samples;
+                to["clip_gain_db"] = static_cast<double>(c0->clip_gain_db);
+            }
         }
         if (!trk.fx_slots.empty()) {
             to["fx_slots"] = fxSlotsToJson(trk.fx_slots);
@@ -395,17 +413,34 @@ Result Project::loadFile(const std::string& ethdaw_path, Project& out) {
                     }
                 }
             } else {
-                trk.audio_file = to.at("audio_file").asStringOr("");
                 trk.channels = static_cast<uint32_t>(to.at("channels").asInt64(2));
                 trk.channel_layout = channelLayoutFromString(to.at("channel_layout").asStringOr("stereo"));
                 trk.channel_mask = static_cast<uint32_t>(
                     to.at("channel_mask").asInt64(defaultChannelMask(trk.channel_layout)));
-                trk.start_sample = to.at("start_sample").asInt64(0);
-                trk.trim_start_sample = to.at("trim_start_sample").asInt64(0);
-                trk.trim_end_sample = to.at("trim_end_sample").asInt64(-1);
-                trk.fade_in_samples = to.at("fade_in_samples").asInt64(0);
-                trk.fade_out_samples = to.at("fade_out_samples").asInt64(0);
-                trk.clip_gain_db = static_cast<float>(to.at("clip_gain_db").asDouble(0.0));
+                if (to.contains("clips") && to.at("clips").isArray()) {
+                    for (const auto& co : to.at("clips").asArray()) {
+                        AudioClip clip;
+                        clip.file = co.at("file").asStringOr("");
+                        clip.start_sample = co.at("start_sample").asInt64(0);
+                        clip.trim_start_sample = co.at("trim_start_sample").asInt64(0);
+                        clip.trim_end_sample = co.at("trim_end_sample").asInt64(-1);
+                        clip.fade_in_samples = co.at("fade_in_samples").asInt64(0);
+                        clip.fade_out_samples = co.at("fade_out_samples").asInt64(0);
+                        clip.clip_gain_db = static_cast<float>(co.at("clip_gain_db").asDouble(0.0));
+                        trk.clips.push_back(std::move(clip));
+                    }
+                } else {
+                    // Legacy single-clip layout
+                    AudioClip clip;
+                    clip.file = to.at("audio_file").asStringOr("");
+                    clip.start_sample = to.at("start_sample").asInt64(0);
+                    clip.trim_start_sample = to.at("trim_start_sample").asInt64(0);
+                    clip.trim_end_sample = to.at("trim_end_sample").asInt64(-1);
+                    clip.fade_in_samples = to.at("fade_in_samples").asInt64(0);
+                    clip.fade_out_samples = to.at("fade_out_samples").asInt64(0);
+                    clip.clip_gain_db = static_cast<float>(to.at("clip_gain_db").asDouble(0.0));
+                    trk.clips.push_back(std::move(clip));
+                }
             }
             if (to.contains("fx_slots")) {
                 trk.fx_slots = fxSlotsFromJson(to.at("fx_slots"));

@@ -25,6 +25,8 @@ public:
     const std::string& trackId() const { return track_id_; }
     const std::string& trackName() const { return track_name_; }
     const std::string& filePath() const { return file_path_; }
+    int clipIndex() const { return clip_idx_; }
+    void setClipIndex(int idx) { clip_idx_ = idx; }
     void setFilePath(const std::string& path) { file_path_ = path; }
 
     const AudioBuffer& buffer() const { return buf_; }
@@ -57,6 +59,7 @@ private:
     std::string track_id_;
     std::string track_name_;
     std::string file_path_;
+    int clip_idx_ = 0;
     AudioBuffer buf_;
     QUndoStack undo_stack_;
     bool dirty_ = false;

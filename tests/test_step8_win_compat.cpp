@@ -153,7 +153,7 @@ void testJapaneseUtf8PathsEndToEnd() {
     proj.tracks.push_back(t1);
 
     Track t2; t2.id = "trk_ja_wav"; t2.kind = TrackKind::Audio; t2.name = "5.1 \xe8\x83\x8c\xe6\x99\xaf";
-    t2.audio_file = rel_flac; t2.channels = 6; t2.channel_layout = ChannelLayout::Surround51; t2.channel_mask = kMask51;
+    { AudioClip c; c.file = rel_flac; t2.setSingleClip(c); } t2.channels = 6; t2.channel_layout = ChannelLayout::Surround51; t2.channel_mask = kMask51;
     proj.tracks.push_back(t2);
 
     const std::string proj_path = dir + "/\xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88.ethdaw";

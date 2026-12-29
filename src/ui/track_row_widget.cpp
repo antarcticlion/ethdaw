@@ -192,10 +192,13 @@ TrackRowWidget::TrackRowWidget(const Track& track,
             emit openEditorRequested(QString::fromStdString(track_id_), "midi");
         });
     } else {
-        QFileInfo fi(QString::fromStdString(track.audio_file));
-        auto* file_lbl = new QLabel(fi.fileName().isEmpty() ? "(no file)" : fi.fileName(), this);
+        const AudioClip* pc = track.primaryClip();
+        QFileInfo fi(pc ? QString::fromStdString(pc->file) : QString());
+        QString lbl = fi.fileName().isEmpty() ? QStringLiteral("(no file)") : fi.fileName();
+        if (track.clips.size() > 1) lbl += QString(" (+%1 clips)").arg(track.clips.size());
+        auto* file_lbl = new QLabel(lbl, this);
         file_lbl->setStyleSheet("color: #AEB6C4; font-size: 10px;");
-        file_lbl->setToolTip(QString::fromStdString(track.audio_file));
+        file_lbl->setToolTip(pc ? QString::fromStdString(pc->file) : QString());
         r2->addWidget(file_lbl, 1);
 
         fx_btn_ = new QPushButton("FX", this);
