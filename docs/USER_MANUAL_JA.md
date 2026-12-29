@@ -28,6 +28,49 @@ my_song/
 
 ---
 
+## 0. Getting Started（はじめの一歩）
+
+EthdawとSurfGMを入れて、SMFを鳴らしてWAVに書き出すまでの一連の流れです。
+
+### 手順1: Ethdawをインストールする
+
+* **Windows**: GitHubリポジトリ `antarcticlion/ethdaw` の Releases から `ETHDAW_R1-Setup.exe` をダウンロードしてインストールします（未署名ビルドのため、警告が出る場合があります。詳細はREADMEの「配布について」参照）。
+* **Linux**: Releases の `ETHDAW_R1-0.8.0-Linux.tar.gz` を展開し、`ethdaw_gui` を起動します（またはソースからビルド。README「ビルド・検証手順」参照）。
+
+### 手順2: SurfGM（音源）をインストールする
+
+* **Windows**: GitHubリポジトリ `antarcticlion/surfgm` の Releases から `SURFGM_R1-Setup.exe` をダウンロードしてインストールします（同梱の `MuseScore_General.sf2` が自動で探索されます）。
+* **Linux**: SurfGM のソースを `./build.sh` でビルドし、生成された `SURFGM_R1.vst3` を `~/.vst3/` へコピーします。サウンドフォント `MuseScore_General.sf2` を音源の探索先（または環境変数 `SURFGM_SOUNDFONT` で指定した場所）に置いてください。
+
+### 手順3: VST3をスキャンして楽器登録する
+
+Ethdaw の `VST3` メニューから `Scan System VST3 Paths`（標準パスを走査）または `Scan VST3 Folder...`（任意フォルダを再帰走査）を実行します。SurfGM が `[VST3] Surface (SURFGM_R1)` としてトラックの音源コンボボックスに現れれば登録完了です。
+
+### 手順4: SMFを読み込む
+
+`File -> Open &SMF as Project...` で `.mid` ファイルを選択します。Format 0（1トラックに全CH格納）は1トラック＝1CHに分割され、Format 1はトラックごとに1CHへ展開されて MIDI トラックが自動生成されます。
+
+全トラックにまとめてSurfGMを割り当てるには、MIXトラックビューのヘッダー右側のコンボでSurfGMを選び、`全トラックへ適用` ボタンを押します。
+
+### 手順5: 再生して確認する
+
+`Play` ボタンで再生します。各トラック行のバンク／パッチ表示（例：`P31: Grand Piano`）が曲の進行に合わせて切り替われば成功です。ドラム（CH10）はSurfGM側でドラムセットへ解決されます。
+
+### 手順6: トラック個別にWAVへ書き出す（フリーズ）
+
+書き出したいトラック行の `FRZ` ボタンを押すと、プログレスバー表示付きでそのトラックだけがオフライン書き出しされます。完了すると、元のトラック直下にミュートされたWAVEトラック（`○○ (frozen)`、実体は `assets/audio/frozen/` 配下のWAV）が挿入され、元のMIDIトラックはミュートされます。プロジェクトを保存（`Ctrl+S`）すると挿入結果が記録されます。
+
+### 手順7: 全体をWAVへ書き出す
+
+`File -> Export WAV / FLAC...`（`Ctrl+E`）で書き出しダイアログを開きます。
+
+* **Format**: WAV 24/16-bit PCM、WAV 32-bit float、FLAC 24/16-bit から選択。
+* **Track**: `All Tracks`（全体）または個別トラック（このダイアログからも単体書き出しが可能）。
+* **Stereo Downmix / Tail / Soft Limiter / Peak Normalize**: 必要に応じて設定。
+* `Export` ボタンを押すと進捗が左下に赤字で表示され、完了すると指定ファイルへ書き出されます。
+
+---
+
 ## 2. メインウィンドウの操作
 
 ### 2.1 メニューバー
