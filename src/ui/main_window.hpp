@@ -66,6 +66,8 @@ private slots:
 
     void onAddMidiTrack();
     void onFreezeMidiTracks();
+    void freezeSingleTrack(const std::string& track_id);
+    void applyInstrumentToAllMidiTracks();
     void onAddAudioTrack();
     void onLoadVst3Plugin();
     void onScanVst3Directory();
@@ -114,6 +116,7 @@ private:
     QWidget* track_list_container_ = nullptr;
     QVBoxLayout* track_list_layout_ = nullptr;
     std::vector<TrackRowWidget*> track_rows_;
+    QComboBox* apply_inst_combo_ = nullptr;
 
     QScrollArea* timeline_scroll_ = nullptr;
     TimelineWidget* timeline_ = nullptr;

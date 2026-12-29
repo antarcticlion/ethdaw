@@ -18,6 +18,8 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QProgressDialog>
+#include <QElapsedTimer>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
@@ -283,9 +285,25 @@ void MainWindow::setupCentralWorkspace() {
     left_lay->setContentsMargins(0, 0, 0, 0);
     left_lay->setSpacing(0);
 
-    auto* track_hdr = new QLabel("  MIX TRACK VIEW (MIDI 1CH + Audio N-ch)", left_panel);
+    auto* track_hdr = new QWidget(left_panel);
     track_hdr->setFixedHeight(TimelineWidget::kRulerHeight);
-    track_hdr->setStyleSheet("background: #242830; color: #C4CCD8; font-weight: bold; font-size: 10px; border-bottom: 1px solid #464C58;");
+    track_hdr->setStyleSheet("background: #242830; border-bottom: 1px solid #464C58;");
+    auto* track_hdr_lay = new QHBoxLayout(track_hdr);
+    track_hdr_lay->setContentsMargins(6, 0, 6, 0);
+    track_hdr_lay->setSpacing(4);
+    track_hdr_lay->addStretch(1);
+    apply_inst_combo_ = new QComboBox(track_hdr);
+    apply_inst_combo_->setFixedHeight(22);
+    apply_inst_combo_->setMinimumWidth(90);
+    apply_inst_combo_->setToolTip("全MIDIトラックの1番目の楽器にする楽器");
+    track_hdr_lay->addWidget(apply_inst_combo_);
+    auto* apply_all_btn = new QPushButton("全トラックへ適用", track_hdr);
+    apply_all_btn->setFixedHeight(22);
+    apply_all_btn->setToolTip("選択した楽器を全MIDIトラックの1番目の楽器に登録");
+    track_hdr_lay->addWidget(apply_all_btn);
+    connect(apply_all_btn, &QPushButton::clicked, this, [this]() {
+        applyInstrumentToAllMidiTracks();
+    });
     left_lay->addWidget(track_hdr);
 
     track_scroll_ = new QScrollArea(left_panel);
@@ -898,6 +916,123 @@ void MainWindow::onFreezeMidiTracks() {
         QString("Rendered %1 track(s) to audio under assets/audio/frozen/. "
                 "Original MIDI tracks are muted (unmute to edit again).")
             .arg(done));
+}
+
+void MainWindow::applyInstrumentToAllMidiTracks() {
+    if (!apply_inst_combo_ || apply_inst_combo_->currentIndex() < 0) return;
+    const std::string iid = apply_inst_combo_->currentData().toString().toStdString();
+    if (iid.empty()) return;
+    int n = 0;
+    for (auto& t : project_.tracks) {
+        if (t.kind != TrackKind::Midi) continue;
+        t.instrument_id = iid;
+        auto& extra = t.instrument_ids_extra;
+        extra.erase(std::remove(extra.begin(), extra.end(), iid), extra.end());
+        ++n;
+    }
+    if (n == 0) {
+        statusBar()->showMessage("MIDIトラックがありません", 3000);
+        return;
+    }
+    reloadEngineAndUi();
+    statusBar()->showMessage(QString::fromUtf8("全MIDIトラック(%1)の1番目の楽器を適用しました").arg(n), 4000);
+}
+
+void MainWindow::freezeSingleTrack(const std::string& track_id) {
+    Track* orig0 = project_.findTrack(track_id);
+    if (!orig0 || orig0->kind != TrackKind::Midi) return;
+    const std::string tname = orig0->name;
+
+    const QDir project_dir = current_project_path_.empty()
+                                 ? QDir::current()
+                                 : QFileInfo(QString::fromStdString(current_project_path_)).absolutePath();
+    const QDir frozen_dir(project_dir.filePath("assets/audio/frozen"));
+    QDir().mkpath(frozen_dir.absolutePath());
+
+    engine_.stop();
+    // Stop the UI tick timer during the offline render: the progress
+    // callback pumps events, and onUiTick would re-enter engine calls
+    // that lock the same mutex renderOffline already holds (deadlock).
+    const bool ui_was_running = ui_timer_ && ui_timer_->isActive();
+    if (ui_timer_) ui_timer_->stop();
+
+    ExportOptions opt;
+    opt.only_track_id = track_id;
+    opt.tail_seconds = 1.0;
+    opt.block_size = 512;
+    opt.file_format = AudioFileFormat::WavFloat32;
+
+    QProgressDialog prog(
+        QString("Freezing track: %1").arg(QString::fromStdString(tname)),
+        QString(), 0, 1000, this);
+    prog.setWindowModality(Qt::WindowModal);
+    prog.setMinimumDuration(0);
+    prog.setValue(0);
+
+    AudioBuffer buf;
+    QElapsedTimer progTimer;
+    progTimer.start();
+    Result rr = engine_.renderOffline(buf, opt, [&prog, &progTimer](double p) {
+        // Throttle GUI pumping: renderOffline calls back per block, and
+        // processEvents() on every block starves the render itself.
+        if (progTimer.elapsed() < 100) return;
+        progTimer.restart();
+        prog.setValue(static_cast<int>(std::clamp(p, 0.0, 1.0) * 1000.0));
+        QApplication::processEvents();
+    });
+    prog.close();
+    if (ui_was_running) ui_timer_->start();
+    if (!rr) {
+        QMessageBox::warning(this, "Freeze",
+                             QString("Failed to render track %1:\n%2")
+                                 .arg(QString::fromStdString(tname))
+                                 .arg(QString::fromStdString(rr.error)));
+        return;
+    }
+
+    const QString file_name = QString("frozen_%1.wav").arg(QString::fromStdString(track_id));
+    const QString abs_path = frozen_dir.filePath(file_name);
+    Result wr = AudioIO::writeFile(abs_path.toStdString(), buf, AudioFileFormat::WavFloat32);
+    if (!wr) {
+        QMessageBox::warning(this, "Freeze",
+                             QString("Failed to write %1:\n%2").arg(abs_path)
+                                 .arg(QString::fromStdString(wr.error)));
+        return;
+    }
+
+    auto it = std::find_if(project_.tracks.begin(), project_.tracks.end(),
+                           [&](const Track& t) { return t.id == track_id; });
+    if (it == project_.tracks.end()) return;
+
+    Track at;
+    at.kind = TrackKind::Audio;
+    {
+        std::string base = "trk_frz_" + track_id;
+        std::string aid = base;
+        for (int suffix = 2; project_.findTrack(aid) != nullptr; ++suffix) {
+            aid = base + "_" + std::to_string(suffix);
+        }
+        at.id = aid;
+    }
+    at.name = tname + " (frozen)";
+    at.color_hex = it->color_hex;
+    at.mute = true; // inserted muted; unmute after muting the MIDI track
+    at.audio_file = current_project_path_.empty()
+                        ? abs_path.toStdString()
+                        : project_dir.relativeFilePath(abs_path).toStdString();
+    at.channels = static_cast<uint32_t>(buf.numChannels());
+    at.channel_layout = buf.layout;
+    at.channel_mask = buf.channel_mask;
+    at.start_sample = 0;
+    at.trim_end_sample = -1;
+
+    it->mute = true; // before insert may reallocate tracks
+    project_.tracks.insert(it + 1, at);
+
+    reloadEngineAndUi();
+    statusBar()->showMessage(
+        QString("Frozen: %1 (ミュートしたWAVEトラックを下に挿入しました)").arg(QString::fromStdString(tname)),
+        6000);
 }
 
 void MainWindow::onAddAudioTrack() {
@@ -1525,6 +1660,20 @@ void MainWindow::onPluginPanelToggled(const std::string& inst_id, bool on) {
 }
 
 void MainWindow::rebuildTrackListUi() {
+    if (apply_inst_combo_) {
+        const QString cur = apply_inst_combo_->currentData().toString();
+        apply_inst_combo_->blockSignals(true);
+        apply_inst_combo_->clear();
+        for (const auto& inst : project_.instruments) {
+            QString label = QString::fromStdString(inst.name);
+            if (inst.type == InstrumentType::Vst3) label = "[VST3] " + label;
+            apply_inst_combo_->addItem(label, QString::fromStdString(inst.id));
+        }
+        const int idx = apply_inst_combo_->findData(cur);
+        if (idx >= 0) apply_inst_combo_->setCurrentIndex(idx);
+        apply_inst_combo_->blockSignals(false);
+    }
+
     for (auto* row : track_rows_) {
         track_list_layout_->removeWidget(row);
         row->deleteLater();
@@ -1608,6 +1757,9 @@ void MainWindow::rebuildTrackListUi() {
         });
         connect(row, &TrackRowWidget::openInstrumentRequested, this, [this](const QString& id) {
             openInstrumentEditor(id);
+        });
+        connect(row, &TrackRowWidget::freezeTrackRequested, this, [this](const QString& id) {
+            freezeSingleTrack(id.toStdString());
         });
         connect(row, &TrackRowWidget::openInstrumentByIdRequested, this, [this](const QString& iid) {
             openInstrumentEditorByInstId(iid);

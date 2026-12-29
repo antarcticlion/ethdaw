@@ -161,6 +161,14 @@ TrackRowWidget::TrackRowWidget(const Track& track,
         connect(fx_btn_, &QPushButton::clicked, this, [this]() {
             emit openFxChainRequested(QString::fromStdString(track_id_));
         });
+        auto* frz_btn = new QPushButton("FRZ", this);
+        frz_btn->setToolTip("このトラックだけ書き出し（フリーズ）→ 下にミュートしたWAVEトラックを挿入");
+        frz_btn->setFixedWidth(36);
+        r2->addWidget(frz_btn);
+        connect(frz_btn, &QPushButton::clicked, this, [this]() {
+            emit freezeTrackRequested(QString::fromStdString(track_id_));
+        });
+
         connect(add_inst_btn, &QPushButton::clicked, this, [this]() {
             addExtraInstrumentRow(QString());
             emitExtraInstrumentsChanged();
