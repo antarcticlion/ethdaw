@@ -127,6 +127,11 @@ if(ETHDAW_BUILD_GUI)
         add_executable(ethdaw_gui src/ui/main_gui.cpp resources/icons.qrc)
     endif()
     target_link_libraries(ethdaw_gui PRIVATE ethdaw_ui)
+    if (MSVC)
+        # ethdaw.rc already embeds RT_MANIFEST; the linker-generated
+        # manifest would duplicate it (CVT1100).
+        target_link_options(ethdaw_gui PRIVATE LINKER:/MANIFEST:NO)
+    endif()
 endif()
 
 # ---- Tests & Mock VST3 Test Bundle ----
