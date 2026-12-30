@@ -121,6 +121,8 @@ private:
     // Waveform clip clipboard (timeline lane context menu)
     AudioClip clipboard_clip_;
     bool has_clipboard_clip_ = false;
+    void splitClipAt(const std::string& track_id, int clip_idx, int64_t timeline_sample);
+    void trimClipSilence(const std::string& track_id, int clip_idx);
     void duplicateClip(const std::string& track_id, int clip_idx);
     void deleteClip(const std::string& track_id, int clip_idx);
     void pasteClipAt(int lane_idx, int64_t timeline_sample);

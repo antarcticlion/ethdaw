@@ -693,6 +693,85 @@ void MainWindow::duplicateTrack(const std::string& track_id) {
             QString::fromStdString(project_.tracks[static_cast<size_t>(idx + 1)].name), 3000);
 }
 
+void MainWindow::splitClipAt(const std::string& track_id, int clip_idx,
+                             int64_t timeline_sample) {
+    Track* t = project_.findTrack(track_id);
+    if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
+    AudioClip& c = t->clips[static_cast<size_t>(clip_idx)];
+    AudioBuffer buf;
+    if (!engine_.getAudioClipBuffer(track_id, static_cast<size_t>(clip_idx), buf) ||
+        buf.empty()) {
+        statusBar()->showMessage(QStringLiteral("波形を読み込めませんでした"), 3000);
+        return;
+    }
+    const int64_t src_len = static_cast<int64_t>(buf.numFrames());
+    const int64_t len = c.lengthSamples(src_len);
+    const int64_t rel = timeline_sample - c.start_sample;
+    if (rel <= 0 || rel >= len) {
+        statusBar()->showMessage(QStringLiteral("クリップの端では分割できません"), 3000);
+        return;
+    }
+    const int64_t t0 = std::clamp<int64_t>(c.trim_start_sample, 0, src_len);
+    const int64_t split_frame = t0 + rel;
+    AudioClip second = c;
+    second.start_sample = timeline_sample;
+    second.trim_start_sample = split_frame;
+    second.fade_in_samples = 0;
+    c.trim_end_sample = split_frame;
+    c.fade_out_samples = 0;
+    t->clips.insert(t->clips.begin() + clip_idx + 1, second);
+    reloadEngineAndUi();
+    statusBar()->showMessage(QStringLiteral("波形を指定位置で分割しました"), 3000);
+}
+
+void MainWindow::trimClipSilence(const std::string& track_id, int clip_idx) {
+    Track* t = project_.findTrack(track_id);
+    if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
+    AudioClip& c = t->clips[static_cast<size_t>(clip_idx)];
+    AudioBuffer buf;
+    if (!engine_.getAudioClipBuffer(track_id, static_cast<size_t>(clip_idx), buf) ||
+        buf.empty()) {
+        statusBar()->showMessage(QStringLiteral("波形を読み込めませんでした"), 3000);
+        return;
+    }
+    const int64_t src_len = static_cast<int64_t>(buf.numFrames());
+    const int64_t t0 = std::clamp<int64_t>(c.trim_start_sample, 0, src_len);
+    const int64_t t1 = (c.trim_end_sample >= 0)
+                           ? std::min<int64_t>(c.trim_end_sample, src_len)
+                           : src_len;
+    // -60 dBFS peak threshold across all channels
+    constexpr float kThresh = 0.001f;
+    int64_t first = -1;
+    int64_t last = -1;
+    for (int64_t f = t0; f < t1; ++f) {
+        float pk = 0.0f;
+        for (uint32_t ch = 0; ch < buf.numChannels(); ++ch) {
+            pk = std::max(pk, std::fabs(buf.channels[ch][static_cast<size_t>(f)]));
+        }
+        if (pk >= kThresh) {
+            if (first < 0) first = f;
+            last = f;
+        }
+    }
+    if (first < 0) {
+        statusBar()->showMessage(QStringLiteral("無音のみのためカットできません"), 3000);
+        return;
+    }
+    if (first == t0 && last == t1 - 1) {
+        statusBar()->showMessage(QStringLiteral("無音部分はありませんでした"), 3000);
+        return;
+    }
+    const int64_t removed_head = first - t0;
+    c.trim_start_sample = first;
+    c.trim_end_sample = last + 1;
+    c.start_sample += removed_head; // keep the audible start at the same position
+    const int64_t new_len = (last + 1) - first;
+    c.fade_in_samples = std::min(c.fade_in_samples, new_len);
+    c.fade_out_samples = std::min(c.fade_out_samples, new_len);
+    reloadEngineAndUi();
+    statusBar()->showMessage(QStringLiteral("無音部分を自動カットしました"), 3000);
+}
+
 void MainWindow::duplicateClip(const std::string& track_id, int clip_idx) {
     Track* t = project_.findTrack(track_id);
     if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
@@ -772,9 +851,13 @@ void MainWindow::showLaneContextMenu(int lane_idx, int clip_idx,
     QAction* dup_clip_act = nullptr;
     QAction* del_clip_act = nullptr;
     QAction* open_wave_act = nullptr;
+    QAction* split_act = nullptr;
+    QAction* trim_act = nullptr;
     if (clip_hit) {
         copy_act = menu.addAction(QStringLiteral("波形をコピー"));
         dup_clip_act = menu.addAction(QStringLiteral("波形を複製（直後に追加）"));
+        split_act = menu.addAction(QStringLiteral("指定位置で分割"));
+        trim_act = menu.addAction(QStringLiteral("無音部分を自動カット"));
         del_clip_act = menu.addAction(QStringLiteral("波形を削除"));
         open_wave_act = menu.addAction(QStringLiteral("波形エディタで開く"));
     }
@@ -799,6 +882,10 @@ void MainWindow::showLaneContextMenu(int lane_idx, int clip_idx,
                                          QFileInfo(QString::fromStdString(clipboard_clip_.file)).fileName(),
                                      3000);
         }
+    } else if (chosen == split_act) {
+        splitClipAt(tid, clip_idx, timeline_sample);
+    } else if (chosen == trim_act) {
+        trimClipSilence(tid, clip_idx);
     } else if (chosen == dup_clip_act) {
         duplicateClip(tid, clip_idx);
     } else if (chosen == del_clip_act) {
