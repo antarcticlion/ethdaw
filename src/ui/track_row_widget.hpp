@@ -20,6 +20,7 @@ class TrackRowWidget : public QWidget {
     Q_OBJECT
 public:
     static constexpr int kRowHeight = 84;
+    static constexpr int kCollapsedRowHeight = 28;
 
     TrackRowWidget(const Track& track,
                    const std::vector<InstrumentSlot>& instruments,
@@ -32,6 +33,8 @@ public:
     void setBankPatchText(const QString& text);
     void setMuteChecked(bool on);
     void setFxCount(int n);
+    bool collapsed() const { return collapsed_; }
+    void setCollapsed(bool on);
 
 signals:
     void volumeChanged(const QString& track_id, float db);
@@ -50,6 +53,7 @@ signals:
     void openFxChainRequested(const QString& track_id);
     void freezeTrackRequested(const QString& track_id);
     void trackReorderRequested(const QString& track_id, int delta_rows);
+    void collapsedToggled(const QString& track_id, bool collapsed);
 
 protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
@@ -71,6 +75,13 @@ private:
     QString bank_patch_cache_;
     QPushButton* fx_btn_ = nullptr;
     QWidget* color_bar_ = nullptr;
+    QLabel* badge_ = nullptr;
+    QPushButton* del_btn_ = nullptr;
+    QLabel* ch_label_ = nullptr;
+    QHBoxLayout* r2_layout_ = nullptr;
+    QHBoxLayout* r3_layout_ = nullptr;
+    QWidget* extra_host_ = nullptr;
+    bool collapsed_ = false;
     QVBoxLayout* extra_layout_ = nullptr;
     std::vector<QComboBox*> extra_combos_;
     std::vector<InstrumentSlot> instruments_;

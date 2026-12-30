@@ -252,6 +252,7 @@ Result Project::saveFile(const std::string& ethdaw_path, const Project& project)
         to["lfe_send_db"] = static_cast<double>(trk.lfe_send_db);
         to["mute"] = trk.mute;
         to["selected"] = trk.selected;
+        to["collapsed"] = trk.collapsed;
         to["solo"] = trk.selected; // legacy mirror for older builds
 
         if (trk.kind == TrackKind::Midi) {
@@ -404,6 +405,8 @@ Result Project::loadFile(const std::string& ethdaw_path, Project& out) {
             trk.mute = to.at("mute").asBool(false);
             trk.selected = to.contains("selected") ? to.at("selected").asBool(false)
                                                    : to.at("solo").asBool(false);
+            trk.collapsed = to.contains("collapsed") ? to.at("collapsed").asBool(false)
+                                                     : false;
 
             if (trk.kind == TrackKind::Midi) {
                 trk.midi_file = to.at("midi_file").asStringOr("");

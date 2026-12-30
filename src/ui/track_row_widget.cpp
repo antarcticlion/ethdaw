@@ -49,15 +49,24 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     auto* r1 = new QHBoxLayout();
     r1->setSpacing(4);
 
-    auto* badge = new QLabel(this);
+    badge_ = new QLabel(this);
     if (track.kind == TrackKind::Midi) {
-        badge->setText("MIDI");
-        badge->setStyleSheet("background: #2C5E9E; color: white; font-weight: bold; font-size: 9px; padding: 1px 4px; border-radius: 2px;");
+        badge_->setText("MIDI");
+        badge_->setStyleSheet("background: #2C5E9E; color: white; font-weight: bold; font-size: 9px; padding: 1px 4px; border-radius: 2px;");
     } else {
-        badge->setText(QString::fromStdString("WAV " + channelLayoutToString(track.channel_layout)));
-        badge->setStyleSheet("background: #1F7A4C; color: white; font-weight: bold; font-size: 9px; padding: 1px 4px; border-radius: 2px;");
+        badge_->setText(QString::fromStdString("WAV " + channelLayoutToString(track.channel_layout)));
+        badge_->setStyleSheet("background: #1F7A4C; color: white; font-weight: bold; font-size: 9px; padding: 1px 4px; border-radius: 2px;");
     }
-    r1->addWidget(badge);
+    badge_->setToolTip(QStringLiteral("ダブルクリックでトラック行を折り畳み / 展開"));
+    badge_->installEventFilter(this);
+    r1->addWidget(badge_);
+
+    if (track.kind == TrackKind::Midi) {
+        ch_label_ = new QLabel(QString("CH%1").arg(static_cast<int>(track.midi_channel)), this);
+        ch_label_->setStyleSheet("color: #7FD4C1; font-size: 10px; font-weight: bold;");
+        ch_label_->setVisible(false); // shown only while collapsed
+        r1->addWidget(ch_label_);
+    }
 
     auto* name_lbl = new QLabel(QString::fromStdString(track.name), this);
     name_lbl->setStyleSheet("font-weight: bold; font-size: 11px;");
@@ -107,15 +116,16 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     });
     r1->addWidget(single_btn_);
 
-    auto* del_btn = new QPushButton("x", this);
-    del_btn->setFixedSize(20, 20);
-    del_btn->setToolTip("Remove track");
-    r1->addWidget(del_btn);
+    del_btn_ = new QPushButton("x", this);
+    del_btn_->setFixedSize(20, 20);
+    del_btn_->setToolTip("Remove track");
+    r1->addWidget(del_btn_);
 
     body->addLayout(r1);
 
     // ---- Row 2: Track-specific mapping (MIDI CH + Instrument / Audio File + Editor hook) ----
-    auto* r2 = new QHBoxLayout();
+    r2_layout_ = new QHBoxLayout();
+    auto* r2 = r2_layout_;
     r2->setSpacing(4);
 
     if (track.kind == TrackKind::Midi) {
@@ -224,7 +234,8 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     body->addLayout(r2);
 
     if (track.kind == TrackKind::Midi) {
-        auto* extra_host = new QWidget(this);
+        extra_host_ = new QWidget(this);
+        auto* extra_host = extra_host_;
         extra_layout_ = new QVBoxLayout(extra_host);
         extra_layout_->setContentsMargins(0, 0, 0, 0);
         extra_layout_->setSpacing(3);
@@ -236,7 +247,8 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     }
 
     // ---- Row 3: Volume slider + Pan X/Y + Live Peak Meter ----
-    auto* r3 = new QHBoxLayout();
+    r3_layout_ = new QHBoxLayout();
+    auto* r3 = r3_layout_;
     r3->setSpacing(4);
 
     vol_slider_ = new QSlider(Qt::Horizontal, this);
@@ -291,9 +303,36 @@ TrackRowWidget::TrackRowWidget(const Track& track,
     connect(select_btn_, &QPushButton::toggled, this, [this](bool on) {
         emit selectToggled(QString::fromStdString(track_id_), on);
     });
-    connect(del_btn, &QPushButton::clicked, this, [this]() {
+    connect(del_btn_, &QPushButton::clicked, this, [this]() {
         emit removeTrackRequested(QString::fromStdString(track_id_));
     });
+
+    if (track.collapsed) setCollapsed(true);
+}
+
+void TrackRowWidget::setCollapsed(bool on) {
+    collapsed_ = on;
+    auto set_layout_visible = [](QLayout* lay, bool vis) {
+        if (!lay) return;
+        for (int i = 0; i < lay->count(); ++i) {
+            if (QWidget* w = lay->itemAt(i)->widget()) w->setVisible(vis);
+        }
+    };
+    const bool vis = !on;
+    if (bank_patch_label_) bank_patch_label_->setVisible(vis);
+    if (mute_btn_) mute_btn_->setVisible(vis);
+    if (select_btn_) select_btn_->setVisible(vis);
+    if (single_btn_) single_btn_->setVisible(vis);
+    if (del_btn_) del_btn_->setVisible(vis);
+    set_layout_visible(r2_layout_, vis);
+    set_layout_visible(r3_layout_, vis);
+    if (extra_host_) extra_host_->setVisible(vis);
+    if (ch_label_) ch_label_->setVisible(on);
+    if (on) {
+        setFixedHeight(kCollapsedRowHeight);
+    } else {
+        refreshExtraHeight();
+    }
 }
 
 void TrackRowWidget::setSelectChecked(bool on) {
@@ -325,7 +364,11 @@ void TrackRowWidget::setFxCount(int n) {
 }
 
 void TrackRowWidget::refreshExtraHeight() {
-    setFixedHeight(kRowHeight + static_cast<int>(extra_combos_.size()) * 26);
+    if (collapsed_) {
+        setFixedHeight(kCollapsedRowHeight);
+    } else {
+        setFixedHeight(kRowHeight + static_cast<int>(extra_combos_.size()) * 26);
+    }
 }
 
 void TrackRowWidget::emitExtraInstrumentsChanged() {
@@ -405,6 +448,11 @@ void TrackRowWidget::addExtraInstrumentRow(const QString& selected_id) {
 }
 
 bool TrackRowWidget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == badge_ && event->type() == QEvent::MouseButtonDblClick) {
+        setCollapsed(!collapsed_);
+        emit collapsedToggled(QString::fromStdString(track_id_), collapsed_);
+        return true;
+    }
     if (watched == color_bar_) {
         auto* me = static_cast<QMouseEvent*>(event);
         auto globalY = [&me]() {

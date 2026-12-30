@@ -177,6 +177,12 @@ private:
     QWidget* plugin_bar_ = nullptr;
     QHBoxLayout* plugin_bar_layout_ = nullptr;
     std::unordered_map<std::string, QPushButton*> plugin_toggle_btns_;
+    // Fixed horizontal-zoom buttons at the right end of the plugin bar
+    QPushButton* zoom_out_btn_ = nullptr;
+    QPushButton* zoom_default_btn_ = nullptr;
+    QPushButton* zoom_in_btn_ = nullptr;
+    int timeline_zoom_idx_ = 2; // factors: 0.25 / 0.5 / 1.0 (default) / 2.0
+    void applyTimelineZoom(int idx);
     void rebuildPluginBar();
     void onPluginPanelToggled(const std::string& inst_id, bool on);
 

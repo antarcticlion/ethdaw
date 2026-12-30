@@ -72,6 +72,7 @@ struct Track {
     float lfe_send_db = -120.0f;
     bool mute = false;
     bool selected = false; // Select (S): audition set + export/freeze target
+    bool collapsed = false; // Track row folded to CH + name only (UI state)
 
     // MIDI track fields (1 track = 1 MIDI CH + 1 InstrumentSlot)
     std::string midi_file;     // Relative path to external SMF (e.g. "assets/midi/song.mid")

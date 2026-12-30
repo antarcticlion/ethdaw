@@ -35,13 +35,18 @@ signals:
     // lane_idx/clip_idx may be -1 when the click hits no track/clip
     void laneContextMenuRequested(int lane_idx, int clip_idx,
                                   const QPoint& global_pos, int64_t timeline_sample);
+    void clipFadeChanged(const QString& track_id, int clip_idx,
+                         int64_t fade_in_samples, int64_t fade_out_samples);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
+    int laneTopY(int idx) const;
+    int laneAtY(int y) const;
     struct MidiPreviewNote {
         double start_sec = 0.0;
         double end_sec = 0.0;
@@ -51,12 +56,17 @@ private:
         struct ClipCache {
             double start_sec = 0.0;
             double duration_sec = 0.0;
+            int64_t start_sample = 0;
+            int64_t length_samples = 0;
+            int64_t fade_in_samples = 0;
+            int64_t fade_out_samples = 0;
             // Downsampled mono peak envelope (0..1) at 200 bins/sec
             std::vector<float> wave_peaks;
             QImage spec_image; // spectrogram-mode rendering (when enabled)
         };
         std::string track_id;
         TrackKind kind = TrackKind::Midi;
+        int height_px = TrackRowWidget::kRowHeight; // collapsed rows are shorter
         QColor color;
         double start_sec = 0.0;      // MIDI lane only
         double duration_sec = 0.0;   // MIDI lane only
@@ -72,6 +82,12 @@ private:
     double pixels_per_sec_ = 120.0;
     int v_scroll_offset_ = 0;
     bool spectrogram_mode_ = false;
+    // Selected waveform clip (highlight + fade handles)
+    int selected_lane_ = -1;
+    int selected_clip_ = -1;
+    bool fade_dragging_ = false;
+    bool fade_drag_tail_ = false;
+    int64_t fade_drag_override_ = -1;
     std::vector<TrackLaneCache> lanes_;
 
     void seekAtX(int x);

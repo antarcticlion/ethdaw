@@ -3,6 +3,7 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <algorithm>
 #include <cmath>
 
@@ -70,6 +71,9 @@ void TimelineWidget::rebuildCache() {
         lane.track_id = trk.id;
         lane.kind = trk.kind;
         lane.color = (trk.kind == TrackKind::Midi) ? QColor(74, 144, 226) : QColor(46, 204, 113);
+        lane.height_px = trk.collapsed ? TrackRowWidget::kCollapsedRowHeight
+                                       : TrackRowWidget::kRowHeight +
+                                             static_cast<int>(trk.instrument_ids_extra.size()) * 26;
         if (!trk.color_hex.empty()) {
             QColor c(QString::fromStdString(trk.color_hex));
             if (c.isValid()) lane.color = c;
@@ -116,6 +120,10 @@ void TimelineWidget::rebuildCache() {
                     int64_t clip_len = std::max<int64_t>(0, t1 - t0);
                     cc.start_sec = static_cast<double>(clip.start_sample) / sr;
                     cc.duration_sec = static_cast<double>(clip_len) / sr;
+                    cc.start_sample = clip.start_sample;
+                    cc.length_samples = clip_len;
+                    cc.fade_in_samples = clip.fade_in_samples;
+                    cc.fade_out_samples = clip.fade_out_samples;
 
                     // Build 200 bins/sec peak envelope
                     constexpr double kBinsPerSec = 200.0;
@@ -159,13 +167,33 @@ void TimelineWidget::rebuildCache() {
     update();
 }
 
+int TimelineWidget::laneTopY(int idx) const {
+    int y = kRulerHeight;
+    for (int i = 0; i < idx && i < static_cast<int>(lanes_.size()); ++i) {
+        y += lanes_[static_cast<size_t>(i)].height_px;
+    }
+    return y;
+}
+
+int TimelineWidget::laneAtY(int y) const {
+    int acc = kRulerHeight;
+    for (size_t i = 0; i < lanes_.size(); ++i) {
+        if (y < acc + lanes_[i].height_px) return static_cast<int>(i);
+        acc += lanes_[i].height_px;
+    }
+    return -1;
+}
+
 void TimelineWidget::updateContentSize() {
     double dur = 16.0;
     if (engine_ && engine_->sampleRate() > 0) {
         dur = std::max(dur, static_cast<double>(engine_->totalLengthSamples()) / engine_->sampleRate() + 4.0);
     }
     int w = std::max(700, static_cast<int>(std::ceil(dur * pixels_per_sec_)) + 40);
-    int h = kRulerHeight + std::max(4, static_cast<int>(lanes_.size())) * TrackRowWidget::kRowHeight + 20;
+    int lanes_h = 0;
+    for (const auto& l : lanes_) lanes_h += l.height_px;
+    lanes_h = std::max(lanes_h, 4 * TrackRowWidget::kRowHeight);
+    int h = kRulerHeight + lanes_h + 20;
     setMinimumSize(w, h);
     resize(w, h);
 }
@@ -176,9 +204,11 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
     p.fillRect(vis, QColor(28, 31, 36));
 
     // ---- 1. Track Lanes ----
+    int lane_y = kRulerHeight;
     for (size_t i = 0; i < lanes_.size(); ++i) {
-        int y0 = kRulerHeight + static_cast<int>(i) * TrackRowWidget::kRowHeight;
-        int rh = TrackRowWidget::kRowHeight;
+        int y0 = lane_y;
+        int rh = lanes_[i].height_px;
+        lane_y += rh;
         if (y0 + rh < vis.y() || y0 > vis.bottom()) continue; // lane outside exposed rect
         const auto& lane = lanes_[i];
 
@@ -214,22 +244,77 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
             }
         } else {
             // Draw each placed waveform clip on this lane
-            for (const auto& cc : lane.clips) {
+            for (size_t ci = 0; ci < lane.clips.size(); ++ci) {
+                const auto& cc = lane.clips[ci];
                 if (cc.duration_sec <= 0.0) continue;
                 const int clip_x = static_cast<int>(std::round(cc.start_sec * pixels_per_sec_));
                 const int clip_w = std::max(4, static_cast<int>(std::round(cc.duration_sec * pixels_per_sec_)));
                 const QRect clip_rect(clip_x, y0 + 5, clip_w, rh - 10);
                 if (clip_rect.right() < vis.x() || clip_rect.left() > vis.right()) continue;
+                const bool is_selected =
+                    (static_cast<int>(i) == selected_lane_ &&
+                     static_cast<int>(ci) == selected_clip_);
+                int64_t fin_s = cc.fade_in_samples;
+                int64_t fout_s = cc.fade_out_samples;
+                if (is_selected && fade_dragging_ && fade_drag_override_ >= 0) {
+                    if (fade_drag_tail_) fout_s = fade_drag_override_;
+                    else fin_s = fade_drag_override_;
+                }
+                const int fin_px = cc.length_samples > 0
+                                       ? static_cast<int>(clip_w * fin_s / cc.length_samples)
+                                       : 0;
+                const int fout_px = cc.length_samples > 0
+                                        ? static_cast<int>(clip_w * fout_s / cc.length_samples)
+                                        : 0;
+                auto draw_fade_and_handles = [&]() {
+                    const int top = clip_rect.top();
+                    const int mid = clip_rect.center().y();
+                    if (fin_px > 1) {
+                        QPolygonF tri;
+                        tri << QPointF(clip_x, top) << QPointF(clip_x + fin_px, top)
+                            << QPointF(clip_x, mid);
+                        QPainterPath tri_path;
+                        tri_path.addPolygon(tri);
+                        p.fillPath(tri_path, QColor(0, 0, 0, 110));
+                        p.setPen(QColor(255, 255, 255, 170));
+                        p.drawLine(QPointF(clip_x, mid), QPointF(clip_x + fin_px, top));
+                    }
+                    if (fout_px > 1) {
+                        QPolygonF tri;
+                        tri << QPointF(clip_x + clip_w - fout_px, top)
+                            << QPointF(clip_x + clip_w, top) << QPointF(clip_x + clip_w, mid);
+                        QPainterPath tri_path;
+                        tri_path.addPolygon(tri);
+                        p.fillPath(tri_path, QColor(0, 0, 0, 110));
+                        p.setPen(QColor(255, 255, 255, 170));
+                        p.drawLine(QPointF(clip_x + clip_w - fout_px, top),
+                                   QPointF(clip_x + clip_w, mid));
+                    }
+                    if (is_selected) {
+                        const int hs = 9;
+                        auto draw_handle = [&](int cx) {
+                            const QRect hr(cx - hs / 2, top - hs / 2, hs, hs);
+                            p.fillRect(hr, QColor(255, 255, 255));
+                            p.setPen(QColor(20, 20, 20));
+                            p.drawRect(hr);
+                        };
+                        draw_handle(clip_x + fin_px);
+                        draw_handle(clip_x + clip_w - fout_px);
+                    }
+                };
                 QColor fill = lane.color;
-                fill.setAlpha(55);
+                fill.setAlpha(is_selected ? 120 : 55);
                 p.fillRect(clip_rect, fill);
+                const QPen border_pen = is_selected ? QPen(QColor(255, 215, 94), 2)
+                                                    : QPen(lane.color, 1);
                 if (spectrogram_mode_ && !cc.spec_image.isNull()) {
                     p.drawImage(clip_rect, cc.spec_image);
-                    p.setPen(lane.color);
+                    p.setPen(border_pen);
                     p.drawRect(clip_rect);
+                    draw_fade_and_handles();
                     continue;
                 }
-                p.setPen(lane.color);
+                p.setPen(border_pen);
                 p.drawRect(clip_rect);
 
                 int mid_y = clip_rect.center().y();
@@ -246,6 +331,7 @@ void TimelineWidget::paintEvent(QPaintEvent* event) {
                         p.drawLine(clip_x + px, mid_y - amp, clip_x + px, mid_y + amp);
                     }
                 }
+                draw_fade_and_handles();
             }
         }
     }
@@ -345,7 +431,7 @@ void TimelineWidget::seekAtX(int x) {
 
 void TimelineWidget::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::RightButton) {
-        const int lane_idx = (event->pos().y() - kRulerHeight) / TrackRowWidget::kRowHeight;
+        const int lane_idx = laneAtY(event->pos().y());
         int64_t sample = 0;
         int clip_idx = -1;
         const double sec = std::max(0.0, static_cast<double>(event->pos().x()) / pixels_per_sec_);
@@ -367,14 +453,114 @@ void TimelineWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
     if (event->button() == Qt::LeftButton) {
+        // Dragging a selected clip's fade handle wins over seek/select:
+        // the small squares on the clip's top corners are the fade-in end
+        // (left) and fade-out start (right) points.
+        if (selected_lane_ >= 0 && selected_lane_ < static_cast<int>(lanes_.size()) &&
+            selected_clip_ >= 0) {
+            const auto& lane = lanes_[static_cast<size_t>(selected_lane_)];
+            if (lane.kind == TrackKind::Audio &&
+                selected_clip_ < static_cast<int>(lane.clips.size())) {
+                const auto& cc = lane.clips[static_cast<size_t>(selected_clip_)];
+                if (cc.duration_sec > 0.0 && cc.length_samples > 0) {
+                    const int y0 = laneTopY(selected_lane_);
+                    const int clip_x = static_cast<int>(std::round(cc.start_sec * pixels_per_sec_));
+                    const int clip_w = std::max(4, static_cast<int>(std::round(cc.duration_sec * pixels_per_sec_)));
+                    const int top = y0 + 5;
+                    const int fin_px = static_cast<int>(clip_w * cc.fade_in_samples / cc.length_samples);
+                    const int fout_px = static_cast<int>(clip_w * cc.fade_out_samples / cc.length_samples);
+                    const int hs = 9;
+                    auto in_handle = [&](int cx) {
+                        return QRect(cx - hs / 2 - 2, top - hs / 2 - 2, hs + 4, hs + 4)
+                            .contains(event->pos());
+                    };
+                    if (in_handle(clip_x + fin_px)) {
+                        fade_dragging_ = true;
+                        fade_drag_tail_ = false;
+                        fade_drag_override_ = cc.fade_in_samples;
+                        event->accept();
+                        return;
+                    }
+                    if (in_handle(clip_x + clip_w - fout_px)) {
+                        fade_dragging_ = true;
+                        fade_drag_tail_ = true;
+                        fade_drag_override_ = cc.fade_out_samples;
+                        event->accept();
+                        return;
+                    }
+                }
+            }
+        }
+        // Select the waveform clip under the cursor (for highlight and
+        // fade handles), then seek as before.
+        const int lane_idx = laneAtY(event->pos().y());
+        selected_lane_ = -1;
+        selected_clip_ = -1;
+        if (lane_idx >= 0 && lane_idx < static_cast<int>(lanes_.size()) &&
+            lanes_[static_cast<size_t>(lane_idx)].kind == TrackKind::Audio) {
+            const double sec = std::max(0.0, static_cast<double>(event->pos().x()) / pixels_per_sec_);
+            const auto& clips = lanes_[static_cast<size_t>(lane_idx)].clips;
+            for (size_t ci = 0; ci < clips.size(); ++ci) {
+                if (sec >= clips[ci].start_sec &&
+                    sec < clips[ci].start_sec + clips[ci].duration_sec) {
+                    selected_lane_ = lane_idx;
+                    selected_clip_ = static_cast<int>(ci);
+                    break;
+                }
+            }
+        }
+        update();
         seekAtX(event->pos().x());
     }
 }
 
 void TimelineWidget::mouseMoveEvent(QMouseEvent* event) {
+    if (fade_dragging_) {
+        if (selected_lane_ >= 0 && selected_lane_ < static_cast<int>(lanes_.size()) &&
+            selected_clip_ >= 0 && engine_ && engine_->sampleRate() > 0) {
+            const auto& lane = lanes_[static_cast<size_t>(selected_lane_)];
+            if (selected_clip_ < static_cast<int>(lane.clips.size())) {
+                const auto& cc = lane.clips[static_cast<size_t>(selected_clip_)];
+                if (cc.length_samples > 0) {
+                    const double sec = std::max(0.0, static_cast<double>(event->pos().x()) / pixels_per_sec_);
+                    const int64_t sample = static_cast<int64_t>(
+                        std::llround(sec * static_cast<double>(engine_->sampleRate())));
+                    if (fade_drag_tail_) {
+                        fade_drag_override_ = std::clamp<int64_t>(
+                            cc.start_sample + cc.length_samples - sample, 0, cc.length_samples);
+                    } else {
+                        fade_drag_override_ = std::clamp<int64_t>(
+                            sample - cc.start_sample, 0, cc.length_samples);
+                    }
+                }
+            }
+        }
+        update();
+        return;
+    }
     if (event->buttons() & Qt::LeftButton) {
         seekAtX(event->pos().x());
     }
+}
+
+void TimelineWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (fade_dragging_ && event->button() == Qt::LeftButton) {
+        fade_dragging_ = false;
+        if (selected_lane_ >= 0 && selected_lane_ < static_cast<int>(lanes_.size()) &&
+            selected_clip_ >= 0) {
+            const auto& lane = lanes_[static_cast<size_t>(selected_lane_)];
+            if (selected_clip_ < static_cast<int>(lane.clips.size())) {
+                const auto& cc = lane.clips[static_cast<size_t>(selected_clip_)];
+                const int64_t fin = fade_drag_tail_ ? cc.fade_in_samples : fade_drag_override_;
+                const int64_t fout = fade_drag_tail_ ? fade_drag_override_ : cc.fade_out_samples;
+                emit clipFadeChanged(QString::fromStdString(lane.track_id), selected_clip_,
+                                     std::max<int64_t>(0, fin), std::max<int64_t>(0, fout));
+            }
+        }
+        fade_drag_override_ = -1;
+        update();
+    }
+    QWidget::mouseReleaseEvent(event);
 }
 
 } // namespace ethdaw

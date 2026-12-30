@@ -69,6 +69,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // Deferred startup scan: register installed VST3 instruments (incl.
     // SurfGM) as slots so they show up in track instrument selectors
     // without requiring a manual scan from the menu.
+    statusBar()->showMessage(
+        QStringLiteral("Ethdaw 起動完了 — プロジェクトを開くかSMFを読み込んでください"), 0);
     QTimer::singleShot(1500, this, [this]() {
         std::vector<std::string> scan_errors;
         auto found = Vst3Scanner::scanDefaultPaths(true, &scan_errors);
@@ -465,6 +467,16 @@ void MainWindow::setupCentralWorkspace() {
     });
     connect(timeline_, &TimelineWidget::laneContextMenuRequested, this,
             &MainWindow::showLaneContextMenu);
+    connect(timeline_, &TimelineWidget::clipFadeChanged, this,
+            [this](const QString& track_id, int clip_idx, int64_t fade_in_samples,
+                   int64_t fade_out_samples) {
+                Track* t = project_.findTrack(track_id.toStdString());
+                if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
+                AudioClip& c = t->clips[static_cast<size_t>(clip_idx)];
+                c.fade_in_samples = std::max<int64_t>(0, fade_in_samples);
+                c.fade_out_samples = std::max<int64_t>(0, fade_out_samples);
+                reloadEngineAndUi();
+            });
 
     splitter->addWidget(left_panel);
     splitter->addWidget(timeline_scroll_);
@@ -521,6 +533,22 @@ void MainWindow::setupCentralWorkspace() {
     panel_lbl->setStyleSheet("color: #8B95A5; font-size: 11px;");
     plugin_bar_layout_->addWidget(panel_lbl);
     plugin_bar_layout_->addStretch(1);
+    // Fixed horizontal zoom controls (right end of the plugin bar row)
+    zoom_out_btn_ = new QPushButton(QStringLiteral("縮小"), plugin_bar_);
+    zoom_out_btn_->setToolTip(QStringLiteral("トラックビューの横スケールを縮小（1/2）"));
+    zoom_default_btn_ = new QPushButton(QStringLiteral("規定"), plugin_bar_);
+    zoom_default_btn_->setToolTip(QStringLiteral("トラックビューの横スケールを規定サイズに戻す"));
+    zoom_in_btn_ = new QPushButton(QStringLiteral("拡大"), plugin_bar_);
+    zoom_in_btn_->setToolTip(QStringLiteral("トラックビューの横スケールを拡大（2倍）"));
+    connect(zoom_out_btn_, &QPushButton::clicked, this,
+            [this]() { applyTimelineZoom(timeline_zoom_idx_ - 1); });
+    connect(zoom_default_btn_, &QPushButton::clicked, this,
+            [this]() { applyTimelineZoom(2); });
+    connect(zoom_in_btn_, &QPushButton::clicked, this,
+            [this]() { applyTimelineZoom(timeline_zoom_idx_ + 1); });
+    plugin_bar_layout_->addWidget(zoom_out_btn_);
+    plugin_bar_layout_->addWidget(zoom_default_btn_);
+    plugin_bar_layout_->addWidget(zoom_in_btn_);
     outer_vlay->addWidget(plugin_bar_);
 
     outer_vlay->addWidget(root, 1);
@@ -647,6 +675,7 @@ void MainWindow::duplicateTrack(const std::string& track_id) {
         if (project_.tracks[i].id == track_id) { idx = static_cast<int>(i); break; }
     }
     if (idx < 0) return;
+    statusBar()->showMessage(QStringLiteral("トラックを複製しています..."), 0);
     Track copy = project_.tracks[static_cast<size_t>(idx)];
     std::string new_id = track_id + "_copy";
     for (int s = 2; project_.findTrack(new_id) != nullptr; ++s) {
@@ -698,9 +727,11 @@ void MainWindow::splitClipAt(const std::string& track_id, int clip_idx,
     Track* t = project_.findTrack(track_id);
     if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
     AudioClip& c = t->clips[static_cast<size_t>(clip_idx)];
+    setLoadProgress(40, QStringLiteral("波形を読み込み中..."));
     AudioBuffer buf;
     if (!engine_.getAudioClipBuffer(track_id, static_cast<size_t>(clip_idx), buf) ||
         buf.empty()) {
+        clearLoadProgress();
         statusBar()->showMessage(QStringLiteral("波形を読み込めませんでした"), 3000);
         return;
     }
@@ -708,9 +739,11 @@ void MainWindow::splitClipAt(const std::string& track_id, int clip_idx,
     const int64_t len = c.lengthSamples(src_len);
     const int64_t rel = timeline_sample - c.start_sample;
     if (rel <= 0 || rel >= len) {
+        clearLoadProgress();
         statusBar()->showMessage(QStringLiteral("クリップの端では分割できません"), 3000);
         return;
     }
+    setLoadProgress(80, QStringLiteral("波形を分割中..."));
     const int64_t t0 = std::clamp<int64_t>(c.trim_start_sample, 0, src_len);
     const int64_t split_frame = t0 + rel;
     AudioClip second = c;
@@ -721,6 +754,7 @@ void MainWindow::splitClipAt(const std::string& track_id, int clip_idx,
     c.fade_out_samples = 0;
     t->clips.insert(t->clips.begin() + clip_idx + 1, second);
     reloadEngineAndUi();
+    clearLoadProgress();
     statusBar()->showMessage(QStringLiteral("波形を指定位置で分割しました"), 3000);
 }
 
@@ -728,9 +762,11 @@ void MainWindow::trimClipSilence(const std::string& track_id, int clip_idx) {
     Track* t = project_.findTrack(track_id);
     if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
     AudioClip& c = t->clips[static_cast<size_t>(clip_idx)];
+    setLoadProgress(10, QStringLiteral("波形を読み込み中..."));
     AudioBuffer buf;
     if (!engine_.getAudioClipBuffer(track_id, static_cast<size_t>(clip_idx), buf) ||
         buf.empty()) {
+        clearLoadProgress();
         statusBar()->showMessage(QStringLiteral("波形を読み込めませんでした"), 3000);
         return;
     }
@@ -739,52 +775,115 @@ void MainWindow::trimClipSilence(const std::string& track_id, int clip_idx) {
     const int64_t t1 = (c.trim_end_sample >= 0)
                            ? std::min<int64_t>(c.trim_end_sample, src_len)
                            : src_len;
-    // -60 dBFS peak threshold across all channels
-    constexpr float kThresh = 0.001f;
-    int64_t first = -1;
-    int64_t last = -1;
-    for (int64_t f = t0; f < t1; ++f) {
-        float pk = 0.0f;
-        for (uint32_t ch = 0; ch < buf.numChannels(); ++ch) {
-            pk = std::max(pk, std::fabs(buf.channels[ch][static_cast<size_t>(f)]));
+    // -60 dBFS peak threshold across all channels; scan in chunks so the
+    // status-bar progress stays live on long files. Sound segments
+    // separated by >= 1 bar of silence become separate clips.
+    const uint32_t sr = engine_.sampleRate() > 0 ? engine_.sampleRate() : 48000;
+    const TempoMap& conductor = project_.conductor;
+    int64_t gap_thresh = 0;
+    {
+        const double clip_start_sec = static_cast<double>(c.start_sample) / sr;
+        const int64_t start_tick = conductor.secondsToTick(clip_start_sec);
+        int num = 4, den = 4;
+        for (const auto& ts : conductor.time_signatures) {
+            if (ts.tick <= start_tick) {
+                num = std::max<int>(1, ts.numerator);
+                den = std::max<int>(1, ts.denominator);
+            }
         }
-        if (pk >= kThresh) {
-            if (first < 0) first = f;
-            last = f;
-        }
+        const int64_t bar_ticks = static_cast<int64_t>(num) * conductor.ppqn * 4 / den;
+        const double bar_sec = conductor.tickToSeconds(start_tick + bar_ticks) -
+                               conductor.tickToSeconds(start_tick);
+        gap_thresh = std::max<int64_t>(1, static_cast<int64_t>(std::llround(bar_sec * sr)));
     }
-    if (first < 0) {
+    constexpr float kThresh = 0.001f;
+    std::vector<std::pair<int64_t, int64_t>> segs;
+    int64_t seg_start = -1;
+    int64_t silence_begin = -1;
+    int64_t silence_run = 0;
+    int64_t last_above = -1;
+    const int64_t total_scan = std::max<int64_t>(1, t1 - t0);
+    for (int64_t f = t0; f < t1;) {
+        const int64_t chunk_end = std::min(t1, f + 262144);
+        for (; f < chunk_end; ++f) {
+            float pk = 0.0f;
+            for (uint32_t ch = 0; ch < buf.numChannels(); ++ch) {
+                pk = std::max(pk, std::fabs(buf.channels[ch][static_cast<size_t>(f)]));
+            }
+            if (pk >= kThresh) {
+                if (seg_start < 0) {
+                    seg_start = f;
+                } else if (silence_run >= gap_thresh) {
+                    segs.emplace_back(seg_start, silence_begin);
+                    seg_start = f;
+                }
+                silence_run = 0;
+                silence_begin = -1;
+                last_above = f;
+            } else if (seg_start >= 0) {
+                if (silence_run == 0) silence_begin = f;
+                ++silence_run;
+            }
+        }
+        const int pct = 10 + static_cast<int>(80.0 * (f - t0) / total_scan);
+        setLoadProgress(pct, QStringLiteral("無音部分をスキャン中... %1%").arg(pct));
+    }
+    setLoadProgress(95, QStringLiteral("無音部分をスキャン中..."));
+    if (seg_start >= 0) segs.emplace_back(seg_start, last_above + 1);
+    if (segs.empty()) {
+        clearLoadProgress();
         statusBar()->showMessage(QStringLiteral("無音のみのためカットできません"), 3000);
         return;
     }
-    if (first == t0 && last == t1 - 1) {
+    if (segs.size() == 1 && segs[0].first == t0 && segs[0].second == t1) {
+        clearLoadProgress();
         statusBar()->showMessage(QStringLiteral("無音部分はありませんでした"), 3000);
         return;
     }
-    const int64_t removed_head = first - t0;
-    c.trim_start_sample = first;
-    c.trim_end_sample = last + 1;
-    c.start_sample += removed_head; // keep the audible start at the same position
-    const int64_t new_len = (last + 1) - first;
-    c.fade_in_samples = std::min(c.fade_in_samples, new_len);
-    c.fade_out_samples = std::min(c.fade_out_samples, new_len);
+    std::vector<AudioClip> new_clips;
+    new_clips.reserve(segs.size());
+    for (size_t i = 0; i < segs.size(); ++i) {
+        AudioClip nc = c;
+        nc.trim_start_sample = segs[i].first;
+        nc.trim_end_sample = segs[i].second;
+        nc.start_sample = c.start_sample + (segs[i].first - t0);
+        const int64_t seg_len = segs[i].second - segs[i].first;
+        if (i > 0) nc.fade_in_samples = 0;
+        if (i + 1 < segs.size()) nc.fade_out_samples = 0;
+        nc.fade_in_samples = std::min(nc.fade_in_samples, seg_len);
+        nc.fade_out_samples = std::min(nc.fade_out_samples, seg_len);
+        new_clips.push_back(nc);
+    }
+    t->clips.erase(t->clips.begin() + clip_idx);
+    t->clips.insert(t->clips.begin() + clip_idx, new_clips.begin(), new_clips.end());
     reloadEngineAndUi();
-    statusBar()->showMessage(QStringLiteral("無音部分を自動カットしました"), 3000);
+    clearLoadProgress();
+    if (segs.size() > 1) {
+        statusBar()->showMessage(
+            QStringLiteral("無音部分を自動カットし、%1箇所で分割しました")
+                .arg(static_cast<int>(segs.size()) - 1),
+            3000);
+    } else {
+        statusBar()->showMessage(QStringLiteral("無音部分を自動カットしました"), 3000);
+    }
 }
 
 void MainWindow::duplicateClip(const std::string& track_id, int clip_idx) {
     Track* t = project_.findTrack(track_id);
     if (!t || clip_idx < 0 || clip_idx >= static_cast<int>(t->clips.size())) return;
     const AudioClip src = t->clips[static_cast<size_t>(clip_idx)];
+    setLoadProgress(40, QStringLiteral("波形を読み込み中..."));
     int64_t len = 0;
     AudioBuffer buf;
     if (engine_.getAudioClipBuffer(track_id, static_cast<size_t>(clip_idx), buf) && !buf.empty()) {
         len = src.lengthSamples(static_cast<int64_t>(buf.numFrames()));
     }
+    setLoadProgress(80, QStringLiteral("波形を複製中..."));
     AudioClip dup = src;
     dup.start_sample = src.start_sample + len;
     t->clips.push_back(dup);
     reloadEngineAndUi();
+    clearLoadProgress();
     statusBar()->showMessage(QStringLiteral("波形を複製: ") +
                                  QFileInfo(QString::fromStdString(dup.file)).fileName(), 3000);
 }
@@ -1529,6 +1628,10 @@ void MainWindow::onExportSpectrogramVideo() {
     };
     bool cancelled = false;
     bool failed = false;
+    // Frame layout: left 2/3 scrolling spectrogram, right 1/3 oscilloscope.
+    const int spec_w = vsize.width() * 2 / 3;
+    const int scope_x = spec_w;
+    const int scope_w = vsize.width() - spec_w;
     for (int f = 0; f < total; ++f) {
         if (cancel_requested) { cancelled = true; break; }
         const double t = static_cast<double>(f) / static_cast<double>(fps);
@@ -1542,7 +1645,7 @@ void MainWindow::onExportSpectrogramVideo() {
             int y = 0;
             for (int c = 0; c < nch; ++c) {
                 const int bh = band_heights[static_cast<size_t>(c)];
-                const QRect band(0, y, vsize.width(), bh);
+                const QRect band(0, y, spec_w, bh);
                 p.fillRect(band, QColor(0, 0, 4));
                 if (w1 > w0) {
                     const int seg0 = static_cast<int>(std::floor(w0 / kSegSec));
@@ -1558,9 +1661,9 @@ void MainWindow::onExportSpectrogramVideo() {
                         const double hi = std::min(w1, seg_end);
                         if (hi <= lo) continue;
                         const int dst_x0 = static_cast<int>(
-                            (lo - w0) / (w1 - w0) * vsize.width());
+                            (lo - w0) / (w1 - w0) * spec_w);
                         const int dst_x1 = std::clamp(static_cast<int>(
-                            (hi - w0) / (w1 - w0) * vsize.width()), 0, vsize.width());
+                            (hi - w0) / (w1 - w0) * spec_w), 0, spec_w);
                         const int src_x0 = static_cast<int>(
                             (lo - seg_start) / (seg_end - seg_start) * img.width());
                         const int src_x1 = std::clamp(static_cast<int>(
@@ -1579,18 +1682,63 @@ void MainWindow::onExportSpectrogramVideo() {
                     p.drawText(QRect(13, y + 5, 70, 20), Qt::AlignVCenter | Qt::AlignLeft,
                                QString::fromStdString(ch_names[static_cast<size_t>(c)]));
                 }
+                // Oscilloscope pane (right 1/3): min/max waveform of this
+                // channel over the same [w0, w1] window, drawn pixel-wise.
+                {
+                    QImage scope(scope_w, bh, QImage::Format_RGB888);
+                    scope.fill(QColor(3, 10, 6));
+                    const int cy = bh / 2;
+                    const int half_h = std::max(1, bh / 2 - 4);
+                    const float* chp = mix.channels[static_cast<size_t>(c)].data();
+                    const int64_t s_end = std::min<int64_t>(
+                        static_cast<int64_t>(mix.numFrames()),
+                        static_cast<int64_t>(std::llround(w1 * mix.sample_rate)));
+                    const int64_t s_start = std::min<int64_t>(
+                        s_end, static_cast<int64_t>(std::llround(w0 * mix.sample_rate)));
+                    for (int px = 0; px < scope_w; ++px) {
+                        uchar* row0 = scope.scanLine(cy) + static_cast<size_t>(px) * 3;
+                        row0[0] = 10; row0[1] = 34; row0[2] = 20; // center line
+                        if (s_end <= s_start) continue;
+                        const int64_t f0 = s_start + (s_end - s_start) * px / scope_w;
+                        const int64_t f1 = std::min(
+                            s_end, std::max(f0 + 1, s_start + (s_end - s_start) * (px + 1) / scope_w));
+                        float mn = 1.0f, mx = -1.0f;
+                        for (int64_t f = f0; f < f1; ++f) {
+                            const float v = chp[static_cast<size_t>(f)];
+                            mn = std::min(mn, v);
+                            mx = std::max(mx, v);
+                        }
+                        if (mx < mn) continue;
+                        int y_hi = cy - static_cast<int>(std::clamp(mx, -1.0f, 1.0f) * half_h);
+                        int y_lo = cy - static_cast<int>(std::clamp(mn, -1.0f, 1.0f) * half_h);
+                        y_hi = std::clamp(y_hi, 0, bh - 1);
+                        y_lo = std::clamp(y_lo, 0, bh - 1);
+                        const int y_mid = std::clamp((y_hi + y_lo) / 2, 0, bh - 1);
+                        for (int yy = y_hi; yy <= y_lo; ++yy) {
+                            uchar* pxp = scope.scanLine(yy) + static_cast<size_t>(px) * 3;
+                            if (yy == y_mid) {
+                                pxp[0] = 150; pxp[1] = 255; pxp[2] = 180;
+                            } else {
+                                pxp[0] = 34; pxp[1] = 170; pxp[2] = 80;
+                            }
+                        }
+                    }
+                    p.drawImage(scope_x, y, scope);
+                }
                 y += bh;
                 if (c + 1 < nch) {
                     p.setPen(QColor(70, 76, 88));
                     p.drawLine(0, y - 1, vsize.width(), y - 1);
                 }
             }
+            p.setPen(QColor(70, 76, 88));
+            p.drawLine(spec_w, 0, spec_w, vsize.height());
             p.setPen(QPen(QColor(235, 77, 75), 2));
             p.drawLine(vsize.width() - 2, 0, vsize.width() - 2, vsize.height());
-            p.fillRect(vsize.width() - 368, 8, 360, 26, QColor(0, 0, 0, 160));
+            p.fillRect(scope_x + 6, 8, scope_w - 12, 26, QColor(0, 0, 0, 160));
             p.setPen(QColor(230, 230, 230));
             p.setFont(QFont(QStringLiteral("Sans"), 11));
-            p.drawText(QRect(vsize.width() - 362, 8, 350, 26),
+            p.drawText(QRect(scope_x + 12, 8, scope_w - 24, 26),
                        Qt::AlignVCenter | Qt::AlignRight,
                        fmtTime(t) + " / " + fmtTime(duration));
         }
@@ -2525,6 +2673,9 @@ void MainWindow::rebuildPluginBar() {
             // clicked button's own toggled() emission (opening an editor
             // rebuilds the bar), and destroying the sender mid-emission
             // crashes. Hide now so no stale button is visible meanwhile.
+            if (w == zoom_out_btn_ || w == zoom_default_btn_ || w == zoom_in_btn_) {
+                continue; // fixed zoom buttons survive rebuilds (re-added below)
+            }
             w->hide();
             w->deleteLater();
         }
@@ -2579,6 +2730,28 @@ void MainWindow::rebuildPluginBar() {
     }
     for (const auto& fx : project_.master_bus.fx_slots) addFxButton(fx);
     plugin_bar_layout_->addStretch(1);
+    if (zoom_out_btn_) plugin_bar_layout_->addWidget(zoom_out_btn_);
+    if (zoom_default_btn_) plugin_bar_layout_->addWidget(zoom_default_btn_);
+    if (zoom_in_btn_) plugin_bar_layout_->addWidget(zoom_in_btn_);
+}
+
+void MainWindow::applyTimelineZoom(int idx) {
+    static constexpr double kFactors[] = {0.25, 0.5, 1.0, 2.0};
+    static constexpr int kCount = 4;
+    timeline_zoom_idx_ = std::clamp(idx, 0, kCount - 1);
+    const double factor = kFactors[timeline_zoom_idx_];
+    QScrollBar* hbar = timeline_scroll_ ? timeline_scroll_->horizontalScrollBar() : nullptr;
+    const double old_pps = timeline_->pixelsPerSecond();
+    const double left_sec = (hbar && old_pps > 0) ? hbar->value() / old_pps : 0.0;
+    timeline_->setPixelsPerSecond(120.0 * factor);
+    if (hbar) hbar->setValue(static_cast<int>(left_sec * timeline_->pixelsPerSecond()));
+    if (zoom_out_btn_) zoom_out_btn_->setEnabled(timeline_zoom_idx_ > 0);
+    if (zoom_in_btn_) zoom_in_btn_->setEnabled(timeline_zoom_idx_ < kCount - 1);
+    statusBar()->showMessage(
+        QStringLiteral("横スケール: ×%1（%2 px/秒）")
+            .arg(factor, 0, 'f', 2)
+            .arg(static_cast<int>(std::llround(timeline_->pixelsPerSecond()))),
+        3000);
 }
 
 void MainWindow::onPluginPanelToggled(const std::string& inst_id, bool on) {
@@ -2742,6 +2915,13 @@ void MainWindow::rebuildTrackListUi() {
             for (const auto& qid : inst_ids) {
                 t->instrument_ids_extra.push_back(qid.toStdString());
             }
+            reloadEngineAndUi();
+        });
+        connect(row, &TrackRowWidget::collapsedToggled, this,
+                [this](const QString& id, bool collapsed) {
+            Track* t = project_.findTrack(id.toStdString());
+            if (!t) return;
+            t->collapsed = collapsed;
             reloadEngineAndUi();
         });
         connect(row, &TrackRowWidget::openFxChainRequested, this, [this](const QString& id) {
