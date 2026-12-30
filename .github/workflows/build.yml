@@ -1,8 +1,7 @@
 name: build
 
 # CI builds for build transparency (and SignPath preparation).
-# Windows artifacts are UNSIGNED until a code-signing certificate is
-# obtained; SmartScreen / antivirus may warn about them (false positives).
+# Windows artifacts are UNSIGNED until a code-signing certificate is obtained.
 
 on:
   push:
@@ -124,7 +123,5 @@ jobs:
           else
             gh release create "$TAG" ./*.tar.gz ./*Setup.exe --repo "$GITHUB_REPOSITORY" \
               --title "ETHDAW_R1 ${TAG}" \
-              --notes "マルチチャンネル対応 VST3ホストDAW「地 (Earth) ETHDAW_R1」。Windows x64インストーラとLinux tarballを添付（CIビルド）。
-
-          **注意**: Windows版は未署名です。SmartScreen やウイルス対策ソフト（ESET等）が警告・隔離する場合があります（誤検知でありマルウェアではありません）。その場合はウイルス対策メーカーへ検体を送付して報告してください。"
+              --notes "マルチチャンネル対応 VST3ホストDAW「地 (Earth) ETHDAW_R1」。Windows x64インストーラとLinux tarballを添付（CIビルド）。"
           fi

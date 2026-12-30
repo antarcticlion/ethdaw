@@ -34,7 +34,7 @@ EthdawとSurfGMを入れて、SMFを鳴らしてWAVに書き出すまでの一�
 
 ### 手順1: Ethdawをインストールする
 
-* **Windows**: GitHubリポジトリ `antarcticlion/ethdaw` の Releases から `ETHDAW_R1-Setup.exe` をダウンロードしてインストールします（未署名ビルドのため、警告が出る場合があります。詳細はREADMEの「配布について」参照）。
+* **Windows**: GitHubリポジトリ `antarcticlion/ethdaw` の Releases から `ETHDAW_R1-Setup.exe` をダウンロードしてインストールします。
 * **Linux**: Releases の `ETHDAW_R1-0.8.0-Linux.tar.gz` を展開し、`ethdaw_gui` を起動します（またはソースからビルド。README「ビルド・検証手順」参照）。
 
 ### 手順2: SurfGM（音源）をインストールする
